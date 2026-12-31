@@ -1,0 +1,48 @@
+[package]
+name = "jojiu_render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+naga = { version = "24.0", features = ["wgsl-in", "hlsl-out", "msl-out"] }
+
+[dependencies]
+jojiu_core.workspace = true
+jojiu_tile.workspace = true
+bytemuck.workspace = true
+rayon.workspace = true
+
+[target.'cfg(all(target_os = "windows", target_pointer_width = "64"))'.dependencies]
+windows = { version = "0.58", features = [
+    "Foundation_Numerics",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5"
+objc2-foundation = { version = "0.2", features = ["NSString", "NSGeometry", "NSArray", "NSObject"] }
+objc2-app-kit = { version = "0.2", features = ["NSApplication", "NSWindow", "NSView", "NSEvent", "NSScreen", "NSColor"] }
+objc2-metal = { version = "0.2", features = ["MTLDevice", "MTLCommandQueue", "MTLCommandBuffer", "MTLRenderPipeline", "MTLComputePipeline", "MTLTexture", "MTLBuffer", "MTLPixelFormat", "MTLLibrary", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLTypes", "MTLResource"] }
+objc2-quartz-core = { version = "0.2", features = ["CAMetalLayer", "CALayer"] }
+objc2-core-graphics = "0.3"
+objc2-core-foundation = "0.3"

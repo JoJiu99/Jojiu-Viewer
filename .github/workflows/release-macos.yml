@@ -1,0 +1,96 @@
+name: Release macOS Universal
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish/overwrite macOS assets on v2.0.0 GitHub Release"
+        required: false
+        default: true
+        type: boolean
+      no_default_features:
+        description: "Build without nikon-he-native feature (--no-default-features)"
+        required: false
+        default: false
+        type: boolean
+      bundle_out_of_box_libs:
+        description: "Bundle LibRaw & libmpv into macOS .dmg/.zip (out-of-the-box)"
+        required: false
+        default: true
+        type: boolean
+  push:
+    tags:
+      - "v*"
+      - "mac-v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  APP_VERSION: "2.0.0"
+
+jobs:
+  build-macos-universal:
+    name: macOS Universal Release (arm64 + x86_64 DMG + ZIP)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Verify toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Install Homebrew libmpv & libraw for out-of-the-box .app
+        if: ${{ github.event_name == 'push' || inputs.bundle_out_of_box_libs == true }}
+        run: brew install mpv libraw
+
+      - name: Package macOS Universal (arm64 + x86_64) .app, .zip & .dmg
+        env:
+          JOJIU_NO_DEFAULT_FEATURES: ${{ (github.event_name == 'workflow_dispatch' && inputs.no_default_features == true) && '1' || '0' }}
+          JOJIU_BUNDLE_HOMEBREW: ${{ (github.event_name == 'push' || inputs.bundle_out_of_box_libs == true) && '1' || '0' }}
+        run: bash "macOS Apple Silicon（M1–M6）一键打包脚本/package_macos.sh"
+
+      - name: Verify bundled Frameworks
+        if: ${{ github.event_name == 'push' || inputs.bundle_out_of_box_libs == true }}
+        run: |
+          file "dist/macos/Jojiu Viewer.app/Contents/Frameworks/arm64/libmpv.2.dylib"
+          file "dist/macos/Jojiu Viewer.app/Contents/MacOS/jojiu_ui"
+
+      - name: Record exact macOS Universal binary, ZIP & DMG sizes / SHA256
+        run: |
+          BIN="dist/macos/Jojiu Viewer.app/Contents/MacOS/jojiu_ui"
+          ZIP="Jojiu-Viewer-V${APP_VERSION}-macOS-Universal.zip"
+          DMG="Jojiu-Viewer-V${APP_VERSION}-macOS-Universal.dmg"
+          BIN_BYTES=$(stat -f%z "$BIN")
+          ZIP_BYTES=$(stat -f%z "$ZIP")
+          DMG_BYTES=$(stat -f%z "$DMG")
+          BIN_SHA=$(shasum -a 256 "$BIN" | awk '{print $1}')
+          {
+            echo "### macOS Universal (arm64 + x86_64) Build Summary"
+            echo "- **Universal Binary**: \`jojiu_ui\` — **${BIN_BYTES} bytes**"
+            echo "- **Binary SHA256**: \`${BIN_SHA}\`"
+            echo "- **Archive ZIP**: \`${ZIP}\` — **${ZIP_BYTES} bytes**"
+            echo "- **Installer DMG**: \`${DMG}\` — **${DMG_BYTES} bytes**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish macOS Release Assets
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/mac-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          fail_on_unmatched_files: false
+          files: |
+            Jojiu-Viewer-V2.0.0-macOS-Universal.zip
+            Jojiu-Viewer-V2.0.0-macOS-Universal.dmg

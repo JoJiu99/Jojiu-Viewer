@@ -1,0 +1,12 @@
+[package]
+name = "jojiu_platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jojiu_core.workspace = true
+
+[target.'cfg(all(target_os = "windows", target_pointer_width = "64"))'.dependencies]
+windows-sys.workspace = true
+windows = { version = "0.58", features = ["Data_Pdf", "Storage", "Storage_Streams", "Foundation"] }

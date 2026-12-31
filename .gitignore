@@ -1,0 +1,24 @@
+# Rust build artifacts
+/target/
+/dist/
+**/*.rs.bk
+
+# Compiled release binaries & runtime shared libs (distribute via GitHub Releases)
+/*.exe
+/*.dll
+/libs/
+/*.dylib
+/*.app/
+/*.zip
+/*.dmg
+
+# Local runtime preferences, test assets & logs
+/sc test/
+jojiu_ui_prefs.txt
+build_log.txt
+*.log
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini

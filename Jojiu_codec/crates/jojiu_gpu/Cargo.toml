@@ -1,0 +1,11 @@
+[package]
+name = "jojiu_gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jojiu_core.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+bytemuck.workspace = true

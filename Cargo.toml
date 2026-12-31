@@ -1,0 +1,72 @@
+[workspace]
+resolver = "2"
+members = [
+    "Jojiu_codec/crates/jojiu_core",
+    "Jojiu_codec/crates/jojiu_platform",
+    "Jojiu_codec/crates/jojiu_gpu",
+    "Jojiu_codec/crates/jojiu_tile",
+    "Jojiu_codec/crates/jojiu_render",
+    "Jojiu_codec/crates/jojiu_codec",
+    "Jojiu_codec/crates/jojiu_ffi",
+    "Jojiu_codec/crates/jojiu_bench",
+    "Jojiu_UI",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+jojiu_core = { path = "Jojiu_codec/crates/jojiu_core" }
+jojiu_platform = { path = "Jojiu_codec/crates/jojiu_platform" }
+jojiu_gpu = { path = "Jojiu_codec/crates/jojiu_gpu" }
+jojiu_tile = { path = "Jojiu_codec/crates/jojiu_tile" }
+jojiu_render = { path = "Jojiu_codec/crates/jojiu_render" }
+jojiu_codec = { path = "Jojiu_codec/crates/jojiu_codec", default-features = false }
+
+rayon = "1.10"
+memmap2 = "0.9"
+bytemuck = { version = "1.18", features = ["derive"] }
+thiserror = "2.0"
+moxcms = "0.8"
+wgpu = { version = "24.0", default-features = false, features = ["wgsl", "wgc", "metal"] }
+pollster = "0.4"
+zune-jpeg = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp", "bmp", "gif", "ico", "tga", "pnm", "hdr", "exr", "qoi"] }
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+acadrust = { version = "0.6.9", default-features = false, features = ["parallel"] }
+psd = "0.3"
+rawler = "0.7"
+kamadak-exif = "0.6"
+rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+zenavif-parse = "0.7"
+rfd = "0.15"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_ColorSystem",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = true
+
+# Keep opt-level = 3 strictly on the 4 hottest SIMD pixel inner-loop crates to balance
+# maximum decode speed with compact single-binary size (other crates stay at opt-level = "z").
+[profile.release.package.jojiu_core]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.moxcms]
+opt-level = 3
+
+[profile.release.package.rav1d]
+opt-level = 3

@@ -1,0 +1,32 @@
+[package]
+name = "jojiu_codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["nikon-he-native"]
+# Clean-room pure-Rust 14-bit Nikon HE / HE* (ISO/IEC 21122 JPEG XS Bayer) decoder.
+nikon-he-native = []
+# Optional wgpu compute backend (used by headless FFI/benchmarks; Jojiu_UI renders natively via D3D11/Metal).
+wgpu-compute = ["dep:jojiu_gpu"]
+
+[dependencies]
+jojiu_core.workspace = true
+jojiu_platform.workspace = true
+jojiu_gpu = { workspace = true, optional = true }
+jojiu_tile.workspace = true
+rayon.workspace = true
+memmap2.workspace = true
+zune-jpeg.workspace = true
+image.workspace = true
+resvg.workspace = true
+acadrust.workspace = true
+psd.workspace = true
+rawler.workspace = true
+kamadak-exif.workspace = true
+rav1d.workspace = true
+zenavif-parse.workspace = true
+jxl-oxide = "0.12"
+flate2 = "1"
+weezl = "0.1"

@@ -1,0 +1,49 @@
+name: Jojiu Viewer CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-windows-gnu:
+    name: Windows x64 (GNU + rust-lld)
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust GNU toolchain (with rust-mingw)
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-gnu --profile default --no-self-update
+          rustup component list --toolchain 1.100.1-x86_64-pc-windows-gnu --installed
+      - name: Verify toolchain version
+        run: rustc --version
+      - name: Check workspace (locked, zero errors)
+        run: cargo check --workspace --locked --target x86_64-pc-windows-gnu
+      - name: Run core & codec library tests
+        run: cargo test --locked --target x86_64-pc-windows-gnu -p jojiu_core -p jojiu_platform -p jojiu_codec -p jojiu_render --lib
+
+  check-macos-arm64:
+    name: macOS Universal (arm64 + x86_64)
+    if: github.event_name != 'push'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Verify toolchain version
+        run: rustc --version
+      - name: Check macOS UI & native backend (arm64 + x86_64, locked)
+        run: |
+          cargo check --locked --target aarch64-apple-darwin -p jojiu_ui --bin jojiu_ui
+          cargo check --locked --target x86_64-apple-darwin -p jojiu_ui --bin jojiu_ui

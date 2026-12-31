@@ -1,0 +1,12 @@
+[package]
+name = "jojiu_ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jojiu_core.workspace = true
+jojiu_codec = { workspace = true, features = ["nikon-he-native", "wgpu-compute"] }

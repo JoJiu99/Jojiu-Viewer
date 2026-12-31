@@ -1,0 +1,261 @@
+name: Release Windows x64
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish/overwrite Windows assets on v2.0.0 GitHub Release"
+        required: false
+        default: true
+        type: boolean
+      no_default_features:
+        description: "Build without nikon-he-native feature (--no-default-features)"
+        required: false
+        default: false
+        type: boolean
+      bundle_out_of_box_libs:
+        description: "Bundle LibRaw & libmpv into Windows Setup.exe (out-of-the-box)"
+        required: false
+        default: true
+        type: boolean
+  push:
+    tags:
+      - "v*"
+      - "win-v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-win-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  APP_VERSION: "2.0.0"
+
+jobs:
+  build-windows-x64:
+    name: Windows x64 Release (Portable ZIP + Setup.exe)
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust GNU toolchain (with rust-mingw)
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1-x86_64-pc-windows-gnu --profile default --no-self-update
+          rustup component list --toolchain 1.100.1-x86_64-pc-windows-gnu --installed
+
+      - name: Verify toolchain & Cargo config
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo --version
+          Get-Content .cargo/config.toml
+
+      - name: Build release binary (exact local parity flags)
+        shell: pwsh
+        run: |
+          $extra = @()
+          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.no_default_features }}" -eq "true") {
+            $extra += "--no-default-features"
+          }
+          cargo build --release --locked --target x86_64-pc-windows-gnu -p jojiu_ui --bin jojiu_ui @extra
+
+      - name: Fetch official LibRaw 0.22.3 & libmpv for Out-of-the-Box Portable ZIP & Setup.exe
+        if: ${{ github.event_name == 'push' || inputs.bundle_out_of_box_libs == true }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "libs" | Out-Null
+
+          $rawZip = "$env:RUNNER_TEMP\LibRaw-0.22.3-Win64.zip"
+          $rawExt = "$env:RUNNER_TEMP\libraw_ext"
+          Invoke-WebRequest -Uri "https://www.libraw.org/data/LibRaw-0.22.3-Win64.zip" -OutFile $rawZip
+          Expand-Archive -Path $rawZip -DestinationPath $rawExt -Force
+          $rawDll = Get-ChildItem $rawExt -Recurse -Filter "libraw.dll" | Select-Object -First 1
+          if ($rawDll) { Copy-Item $rawDll.FullName "libs\libraw.dll" -Force }
+
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-[0-9]{8}-git-.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $rel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-.*\.7z$" } | Select-Object -First 1
+          }
+          if ($asset) {
+            $mpv7z = "$env:RUNNER_TEMP\$($asset.name)"
+            $mpvExt = "$env:RUNNER_TEMP\mpv_ext"
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $mpv7z
+            7z x $mpv7z "-o$mpvExt" -y | Out-Null
+            $mpvDll = Get-ChildItem $mpvExt -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+            if ($mpvDll) { Copy-Item $mpvDll.FullName "libs\libmpv-2.dll" -Force }
+          }
+          Get-ChildItem "libs" | Select-Object Name, Length
+
+      - name: Package Out-of-the-Box Portable Windows ZIP & record parity size / SHA256
+        shell: pwsh
+        run: |
+          $exeSrc = "target/x86_64-pc-windows-gnu/release/jojiu_ui.exe"
+          $distDir = "dist/windows"
+          $exeName = "Jojiu-Viewer-V$env:APP_VERSION.exe"
+          $zipName = "Jojiu-Viewer-V$env:APP_VERSION-Windows-x64.zip"
+
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          Copy-Item $exeSrc "$distDir/$exeName" -Force
+          Copy-Item $exeSrc "$exeName" -Force
+          if (Test-Path "libs") {
+            New-Item -ItemType Directory -Force -Path "$distDir/libs" | Out-Null
+            Copy-Item "libs/*" "$distDir/libs/" -Force
+          }
+          foreach ($doc in @("LICENSE", "LEGAL.md", "README.md", "CHANGELOG.md")) {
+            if (Test-Path $doc) { Copy-Item $doc "$distDir/$doc" }
+          }
+          Compress-Archive -Path "$distDir/*" -DestinationPath $zipName -Force
+
+          $exeItem = Get-Item "$distDir/$exeName"
+          $zipItem = Get-Item $zipName
+          $exeHash = (Get-FileHash $exeItem.FullName -Algorithm SHA256).Hash
+          $zipHash = (Get-FileHash $zipItem.FullName -Algorithm SHA256).Hash
+
+          "### Windows x64 Parity Build Summary" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- **Binary**: ``$exeName`` — **$($exeItem.Length) bytes** ($([math]::Round($exeItem.Length / 1MB, 2)) MB)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- **Binary SHA256**: ``$exeHash``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- **Portable ZIP**: ``$zipName`` — **$($zipItem.Length) bytes** ($([math]::Round($zipItem.Length / 1MB, 2)) MB)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- **Portable ZIP SHA256**: ``$zipHash``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Build Windows Inno Setup Installer (Default D:\Jojiu-Viewer + Desktop Icon)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command "iscc" -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $defaultPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $defaultPath)) {
+              choco install innosetup -y --no-progress
+            }
+            $isccPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          } else {
+            $isccPath = $iscc.Source
+          }
+          & $isccPath "installer\windows\JojiuViewer.iss"
+          $setup = Get-Item "dist\installer\Jojiu-Viewer-V$env:APP_VERSION-Windows-x64-Setup.exe"
+          "- **Setup Installer**: ``$($setup.Name)`` — **$($setup.Length) bytes** ($([math]::Round($setup.Length / 1MB, 2)) MB)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Publish Windows Release Assets
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/win-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          fail_on_unmatched_files: false
+          generate_release_notes: true
+          body: |
+            ## 玖九查看器 · Jojiu Viewer V2.0.0
+
+            > 快速跳转 / Quick Jump: [**🇨🇳 简体中文**](#zh) · [**🇺🇸 English**](#en) · [📖 README](https://github.com/JoJiu99/Jojiu-Viewer/blob/main/README.md) · [📝 Changelog](https://github.com/JoJiu99/Jojiu-Viewer/blob/main/CHANGELOG.md) · [⚖️ Legal](https://github.com/JoJiu99/Jojiu-Viewer/blob/main/LEGAL.md)
+
+            ---
+
+            <a name="zh"></a>
+            ### 简体中文
+
+            > 切换到英文：[**🇺🇸 Jump to English**](#en) ｜ 页内跳转：[下载选择](#zh-download) · [核心亮点](#zh-highlights) · [开源合规与上游源码声明](#zh-legal)
+
+            <a name="zh-download"></a>
+            #### 下载选择
+            - **Windows 完整安装版（推荐小白，安装即用）**：`Jojiu-Viewer-V2.0.0-Windows-x64-Setup.exe`
+            - **Windows 便携免安装版（开箱即用，已内置视频与 RAW 插件）**：`Jojiu-Viewer-V2.0.0-Windows-x64.zip`
+            - **macOS Universal 通用拖曳安装版（支持 Apple Silicon M1–M6 与 Intel Mac · macOS 12.0+）**：`Jojiu-Viewer-V2.0.0-macOS-Universal.dmg`（或 `.zip`）
+
+            <details>
+            <summary><b>📦 点击展开：安装说明与 macOS 首次打开提示</b></summary>
+
+            - **Windows 完整安装版（`.exe`）**：默认安装到 `D:\Jojiu-Viewer`（支持自选目录），默认勾选创建桌面快捷方式，已内置 `libs/libmpv-2.dll`（4K/8K HDR 视频）与 `libs/libraw.dll`（LibRaw 0.22.3）。
+            - **Windows 便携免安装版（`.zip`）**：解压即用，同样已内置 `libs/libmpv-2.dll`（4K/8K HDR 视频）与 `libs/libraw.dll`（LibRaw 0.22.3），零配置开箱即用，且不产生磁盘缓存文件。
+            - **macOS Universal（`.dmg` / `.zip`，支持 Apple Silicon M1–M6 与 Intel Mac，macOS 12.0+）**：打开 `.dmg` 将 `Jojiu Viewer.app` 拖入 `Applications` 即可使用（Apple Silicon 与 Intel 双架构均已全量自包含 `libmpv` 与 `LibRaw`，无需额外安装 Homebrew）。
+            - **macOS 首次打开提示「无法验证开发者」或「已损坏」时**：右键 App 选「打开」，或在「系统设置 → 隐私与安全性」点击「仍要打开」；如因下载隔离属性拦截，可在终端执行 `xattr -cr "/Applications/Jojiu Viewer.app"` 后再双击打开。
+
+            </details>
+
+            <a name="zh-highlights"></a>
+            #### 核心亮点
+
+            <details>
+            <summary><b>✨ 点击展开：V2.0.0 主要特性一览</b></summary>
+
+            - **纯 Rust 原生双端架构与极限低配适配**：直驱 Windows（`Win32 + D3D11 + DXGI 1.6 + Direct2D 1.1 + DirectWrite`，支持 DX9 FL9/WARP 回退）与 macOS Universal（`arm64` + `x86_64`，`AppKit + Metal/CoreGraphics + CoreText`，双架构全量自包含 `libmpv` 与 `LibRaw`）；针对 2 GB 内存 / HDD / 800×600 极低配置专项优化，纯事件唤醒待机严格 **0.0% CPU**，零 `.ttf` 字体驻留。
+            - **双向多槽显存瞬切、巨图零闪烁瓦片与 DWG 级 GPU 矢量**：内置最高 5 槽双向 GPU 显存瞬切缓存（`N-2`/`N-1`/`N+1`/`N+2` + 切出画面零拷贝回存）与 25 ms 极速双向预读，实现左右往返 `< 0.5 ms` 秒切；超大型 PSB / 巨幅 LZW BigTIFF 采用无 `mmap` 并发直读 + 世界坐标锁定多级 `256×256` GPU 瓦片网格与四向静默预热；AutoCAD `.dwg`/`.dxf` 与平面矢量 `.svg`/`.cdr`/`.eps` 双端全程 0 模糊实时加速，`.pdf`/`.ai` 内置句柄缓存与 2.4× 过扫提前补全。
+            - **全格式覆盖（9 大类 · 243 个注册扩展名）**：纯 Rust 离线原生 8/10/12-bit `.avif` / `.avifs`（`rav1d` + `zenavif-parse` 并行双线性色度上采样）、全格式多帧循环动图（GIF/WebP/APNG/AVIFS/FLC/FLI/MNG/JNG/Amiga ANIM/HEICS/HEIFS，小尺寸像素动图锐利点对点缩放）、454+ 相机 RAW（内置纯 Rust 14-bit Nikon HE/HE\*）、Nokia H.266/VVC `.heif`、24 GB+ PSB / BigTIFF、智能 360°/720° 全景（Apple QTVR 8K 柱面自动拼接、Insta360 `.insp` 4K GPU 双鱼眼拼接、横竖/柱面方向自适应及 `.pano`/krpano `.xml` 预览）、4K/8K HDR 视频、AutoCAD `.dwg`/`.dxf`、8× MSAA 3D 模型、原生 `.cdr`/`.eps`/`.svg`/`.pdf`/`.ai`/`.pptx`、流式 `.cbz`/`.cbr`（Komga `ComicInfo.xml`）及原生交互式 Markdown 阅读器。
+            - **专业 16-bit 色彩管理、零缓存全量配置持久化与纯净卸载**：`moxcms 0.8` 16-bit 浮点 ICC + GPU `65³` 3D LUT、Windows 11 `MHC2` 防双重校色、双端直方图/波形图与阴影高光剪切/伪色监看；Windows 端通过 `HKCU\Software\JojiuViewer\Prefs`（macOS 便携版通过包内 `Resources/prefs.ini`）零磁盘缓存完整保存 40+ 项菜单与偏好设置；支持 `0–10s` 淡入淡出幻灯片、全局淡入淡出开关、双端可逆默认文件关联开关及系统原生一键纯净卸载。
+            - **隐私安全与全球化**：100% 纯只读、本地离线无遥测，内置 20 种界面语言、可拖出独立弹窗与完整 29 项开源组件声明。
+
+            </details>
+
+            <a name="zh-legal"></a>
+            #### 开源合规与上游源码声明
+
+            <details>
+            <summary><b>⚖️ 点击展开：LGPL-2.1 / GPL 动态库与上游源码地址</b></summary>
+
+            本发行版主程序由纯 Rust 原生引擎构建（内置 14-bit Nikon HE/HE* 原生解码支持），以 `GNU GPL v3.0-or-later` 开源发布。安装版中随附的可选动态库均遵循各自开源协议并提供对应上游源码与构建脚本地址：
+
+            - **LibRaw 0.22.3** (`LGPL-2.1` / `CDDL-1.0`): https://www.libraw.org/download · https://github.com/LibRaw/LibRaw/releases/tag/0.22.3
+            - **libmpv / FFmpeg** (`LGPL-2.1-or-later` / `GPL`): https://github.com/mpv-player/mpv · https://github.com/shinchiro/mpv-winbuild-cmake/releases · https://formulae.brew.sh/formula/mpv
+
+            </details>
+
+            ---
+
+            <a name="en"></a>
+            ### English
+
+            > Switch to Chinese: [**🇨🇳 跳转到简体中文**](#zh) | Jump to: [Choose Your Download](#en-download) · [Highlights](#en-highlights) · [Upstream Source Attribution](#en-legal)
+
+            <a name="en-download"></a>
+            #### Choose Your Download
+            - **Windows Full Installer (Recommended, Out-of-the-Box)**: `Jojiu-Viewer-V2.0.0-Windows-x64-Setup.exe`
+            - **Windows Portable ZIP (Out-of-the-Box, Bundled Video & RAW Plugins)**: `Jojiu-Viewer-V2.0.0-Windows-x64.zip`
+            - **macOS Universal Drag-and-Drop Installer (Apple Silicon M1–M6 & Intel Mac · macOS 12.0+)**: `Jojiu-Viewer-V2.0.0-macOS-Universal.dmg` (or `.zip`)
+
+            <details>
+            <summary><b>📦 Click to expand: Installation & macOS First-Launch Notes</b></summary>
+
+            - **Windows Full Installer (`.exe`)**: Installs to `D:\Jojiu-Viewer` by default (customizable), with desktop shortcut enabled by default; bundles `libs/libmpv-2.dll` (4K/8K HDR video) and `libs/libraw.dll` (LibRaw 0.22.3).
+            - **Windows Portable ZIP (`.zip`)**: Extract and run—now also bundles `libs/libmpv-2.dll` (4K/8K HDR video) and `libs/libraw.dll` (LibRaw 0.22.3) out of the box with zero setup and zero disk cache files.
+            - **macOS Universal (`.dmg` / `.zip`, Apple Silicon M1–M6 & Intel Mac, macOS 12.0+)**: Open the `.dmg` and drag `Jojiu Viewer.app` into `Applications` (bundles self-contained `libmpv` & `LibRaw` for both Apple Silicon and Intel Macs with no Homebrew required).
+            - **If macOS warns "unidentified developer" or "damaged" on first launch**: Right-click the app and select **Open**, or allow via **System Settings → Privacy & Security → Open Anyway**; if blocked by browser quarantine attributes, run `xattr -cr "/Applications/Jojiu Viewer.app"` in Terminal.
+
+            </details>
+
+            <a name="en-highlights"></a>
+            #### Highlights
+
+            <details>
+            <summary><b>✨ Click to expand: V2.0.0 Key Features</b></summary>
+
+            - **Native Pure-Rust Dual-Platform Architecture & Extreme Low-End Tuning**: Directly drives Windows (`Win32 + D3D11 + DXGI 1.6 + Direct2D 1.1 + DirectWrite`, with DX9 FL9/WARP fallback) and macOS Universal (`arm64` + `x86_64`, `AppKit + Metal/CoreGraphics + CoreText`, self-contained dual-arch `libmpv` & `LibRaw`); tuned for 2 GB RAM / HDD / 800×600 PCs with pure event-driven **0.0% idle CPU** and zero bundled `.ttf` fonts.
+            - **Bidirectional GPU Slide Cache, Zero-Shimmer Tiles & Real-Time GPU Vectors**: Up to 5-slot bidirectional GPU VRAM slide cache (`N-2`/`N-1`/`N+1`/`N+2` + zero-copy outgoing frame parking) with 25 ms prefetch for `< 0.5 ms` instant switching; multi-GB PSB & gigapixel LZW BigTIFF use zero-`mmap` positional I/O + world-locked `256×256` GPU tile grids; AutoCAD `.dwg`/`.dxf` and `.svg`/`.cdr`/`.eps` render live with zero blur on both platforms, while `.pdf`/`.ai` pairs 4-file handle caching with 2.4× overscan refill.
+            - **Broad Format Coverage (9 Categories · 243 Registered Extensions)**: Offline pure-Rust 8/10/12-bit `.avif`/`.avifs` (`rav1d` + `zenavif-parse` with parallel bilinear chroma), full multi-frame animations (GIF/WebP/APNG/AVIFS/FLC/FLI/MNG/JNG/Amiga ANIM/HEICS/HEIFS with pixel-exact scaling for small sprites), 454+ camera RAWs (built-in 14-bit Nikon HE/HE\*), Nokia H.266/VVC `.heif`, 24 GB+ PSB/BigTIFF, smart 360°/720° panoramas (Apple QTVR 8K auto-stitch, Insta360 `.insp` 4K GPU dual-fisheye stitch, portrait/cylindrical orientation adaptation, `.pano`/krpano `.xml` cards), 4K/8K HDR video, AutoCAD `.dwg`/`.dxf`, 8× MSAA 3D viewer, native `.cdr`/`.eps`/`.svg`/`.pdf`/`.ai`/`.pptx`, streaming `.cbz`/`.cbr` (`ComicInfo.xml`), and interactive Markdown reader.
+            - **16-bit Color, Zero-Cache Persistent Settings & Clean Uninstall**: `moxcms 0.8` 16-bit float ICC + GPU `65³` 3D LUT, Windows 11 `MHC2` detection, dual-platform scopes/clipping/false-color; zero-disk-cache persistence of 40+ menu & UI options via `HKCU\Software\JojiuViewer\Prefs` on Windows (and `.app/Contents/Resources/prefs.ini` on macOS portable); `0–10s` fade slideshow, Global Fade toggle, reversible OS default-app association switch, and clean native uninstallation.
+            - **Privacy-First & Globalized**: 100% read-only, fully offline with zero telemetry, 20 built-in UI languages, detachable floating panels, and full attribution across all 29 open-source components.
+
+            </details>
+
+            <a name="en-legal"></a>
+            #### Upstream Source Attribution
+
+            <details>
+            <summary><b>⚖️ Click to expand: LGPL-2.1 / GPL Bundled Libraries & Upstream Source Links</b></summary>
+
+            The main binary in this release is built with the native pure-Rust engine (including built-in 14-bit Nikon HE/HE* RAW decoding) under `GNU GPL v3.0-or-later`. All bundled optional dynamic libraries comply with their respective open-source licenses, with upstream source and build scripts available at:
+
+            - **LibRaw 0.22.3** (`LGPL-2.1` / `CDDL-1.0`): https://www.libraw.org/download · https://github.com/LibRaw/LibRaw/releases/tag/0.22.3
+            - **libmpv / FFmpeg** (`LGPL-2.1-or-later` / `GPL`): https://github.com/mpv-player/mpv · https://github.com/shinchiro/mpv-winbuild-cmake/releases · https://formulae.brew.sh/formula/mpv
+
+            </details>
+
+            ---
+
+            > ⬆️ 返回顶部 / Back to Top: [🇨🇳 简体中文](#zh) · [🇺🇸 English](#en)
+          files: |
+            Jojiu-Viewer-V2.0.0-Windows-x64.zip
+            dist/installer/Jojiu-Viewer-V2.0.0-Windows-x64-Setup.exe

@@ -1,0 +1,11 @@
+[package]
+name = "jojiu_tile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jojiu_core.workspace = true
+jojiu_platform.workspace = true
+png = "0.17"
+rayon.workspace = true
