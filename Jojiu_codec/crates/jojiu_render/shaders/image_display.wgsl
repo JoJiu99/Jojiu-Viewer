@@ -391,15 +391,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         );
     }
 
-    // Independent False Color exposure monitor (completely decoupled from histogram clipping!)
-    if (params.flags.y != 0u) {
+    // Independent False Color exposure monitor (only on opaque/visible pixels so transparent backgrounds stay clean!)
+    let alpha = clamp(sampled.a, 0.0, 1.0);
+    if (params.flags.y != 0u && alpha > 0.01) {
         let srgb_for_fc = select(out_rgb, linear_to_srgb_vec(out_rgb), output_mode == 2u);
         let fc = apply_false_color(srgb_for_fc, params.flags.y, in.pos.xy);
         out_rgb = select(fc, vec3<f32>(srgb_to_linear_ch(fc.x), srgb_to_linear_ch(fc.y), srgb_to_linear_ch(fc.z)), output_mode == 2u);
     }
 
     // Independent Histogram Shadow/Highlight Clipping indicators (bit0=shadow, bit1=highlight)
-    if (params.flags.w != 0u) {
+    if (params.flags.w != 0u && alpha > 0.01) {
         let srgb_for_clip = select(out_rgb, linear_to_srgb_vec(out_rgb), output_mode == 2u);
         let clipped = apply_clipping_overlay(srgb_for_clip, params.flags.w);
         out_rgb = select(clipped, vec3<f32>(srgb_to_linear_ch(clipped.x), srgb_to_linear_ch(clipped.y), srgb_to_linear_ch(clipped.z)), output_mode == 2u);
@@ -407,7 +408,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // Alpha transparency composite: prevent hidden RGB behind A=0 pixels (PNG/WebP/PSD/SVG)
     // from bleeding as black/white/noise blocks when swapchain blending is disabled.
-    let alpha = clamp(sampled.a, 0.0, 1.0);
     if (alpha < 0.999) {
         let cell = vec2<i32>(floor(in.pos.xy / 10.0));
         let odd = ((cell.x + cell.y) & 1) != 0;

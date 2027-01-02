@@ -322,6 +322,73 @@ fn extract_blocks<'a>(xml: &'a str, open_tag: &str, close_tag: &str) -> Vec<&'a 
     out
 }
 
+fn parse_theme_colors(zip: &ZipArchive<'_>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(xml) = zip
+        .read_text("ppt/theme/theme1.xml")
+        .or_else(|| zip.read_text("ppt/theme/theme2.xml"))
+    else {
+        return map;
+    };
+    let Some(cs_pos) = xml.find("<a:clrScheme") else { return map };
+    let Some(cs_end) = xml[cs_pos..].find("</a:clrScheme>") else { return map };
+    let cs = &xml[cs_pos..cs_pos + cs_end];
+    for key in [
+        "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5",
+        "accent6", "hlink", "folHlink",
+    ] {
+        let open = format!("<a:{key}");
+        let close = format!("</a:{key}>");
+        if let Some(p) = cs.find(&open) {
+            if let Some(e) = cs[p..].find(&close) {
+                let blk = &cs[p..p + e];
+                if let Some(hex) = extract_srgb_hex(blk) {
+                    map.insert(key.to_string(), hex);
+                } else if let Some(sp) = blk.find("<a:sysClr ") {
+                    if let Some(se) = blk[sp..].find('>') {
+                        if let Some(lc) = find_attr(&blk[sp..sp + se], "lastClr") {
+                            if lc.len() == 6 && lc.bytes().all(|b| b.is_ascii_hexdigit()) {
+                                map.insert(key.to_string(), format!("#{lc}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Standard OOXML master clrMap aliases
+    if let Some(v) = map.get("dk1").cloned() { map.entry("tx1".into()).or_insert(v); }
+    if let Some(v) = map.get("lt1").cloned() { map.entry("bg1".into()).or_insert(v); }
+    if let Some(v) = map.get("dk2").cloned() { map.entry("tx2".into()).or_insert(v); }
+    if let Some(v) = map.get("lt2").cloned() { map.entry("bg2".into()).or_insert(v); }
+    map
+}
+
+fn extract_color_hex(block: &str, theme: &HashMap<String, String>) -> Option<String> {
+    if let Some(hex) = extract_srgb_hex(block) {
+        return Some(hex);
+    }
+    if let Some(pos) = block.find("<a:schemeClr ") {
+        if let Some(end) = block[pos..].find('>') {
+            if let Some(val) = find_attr(&block[pos..pos + end], "val") {
+                if let Some(hex) = theme.get(val) {
+                    return Some(hex.clone());
+                }
+            }
+        }
+    }
+    if let Some(pos) = block.find("<a:sysClr ") {
+        if let Some(end) = block[pos..].find('>') {
+            if let Some(lc) = find_attr(&block[pos..pos + end], "lastClr") {
+                if lc.len() == 6 && lc.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Some(format!("#{lc}"));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn build_slide_svg(
     zip: &ZipArchive<'_>,
     slide_path: &str,
@@ -336,6 +403,7 @@ fn build_slide_svg(
     let sy = canvas_h / slide_h_emu.max(1.0);
 
     let slide_xml = zip.read_text(slide_path).unwrap_or_default();
+    let theme_colors = parse_theme_colors(zip);
     let file_name = slide_path.rsplit('/').next().unwrap_or("slide1.xml");
     let rels_path = format!("ppt/slides/_rels/{file_name}.rels");
     let rels = zip
@@ -349,7 +417,7 @@ fn build_slide_svg(
     if let Some(bg_pos) = slide_xml.find("<p:bg>") {
         if let Some(bg_end) = slide_xml[bg_pos..].find("</p:bg>") {
             let bg_block = &slide_xml[bg_pos..bg_pos + bg_end];
-            if let Some(hex) = extract_srgb_hex(bg_block) {
+            if let Some(hex) = extract_color_hex(bg_block, &theme_colors) {
                 bg_color = hex;
             }
             if let Some(bp) = bg_block.find("<a:blip ") {
@@ -425,7 +493,7 @@ fn build_slide_svg(
                 let sppr = &sp[sppr_pos..sppr_pos + sppr_end];
                 if let Some(sf_pos) = sppr.find("<a:solidFill>") {
                     if let Some(sf_end) = sppr[sf_pos..].find("</a:solidFill>") {
-                        shape_fill = extract_srgb_hex(&sppr[sf_pos..sf_pos + sf_end]);
+                        shape_fill = extract_color_hex(&sppr[sf_pos..sf_pos + sf_end], &theme_colors);
                     }
                 }
             }
@@ -436,6 +504,18 @@ fn build_slide_svg(
             ));
         }
 
+        // Extract optional `<a:normAutofit fontScale="90000"/>` scale factor
+        let autofit_scale: f32 = sp
+            .find("<a:normAutofit ")
+            .and_then(|pos| {
+                let end = sp[pos..].find('>')?;
+                find_attr(&sp[pos..pos + end], "fontScale")?
+                    .parse::<f32>()
+                    .ok()
+                    .map(|v| (v / 100_000.0).clamp(0.4, 1.0))
+            })
+            .unwrap_or(1.0);
+
         // Extract paragraphs (<a:p>) and text runs (<a:t>)
         let paras = extract_blocks(sp, "<a:p", "</a:p>");
         if paras.is_empty() {
@@ -444,35 +524,55 @@ fn build_slide_svg(
         let shape_dark = shape_fill.as_deref().map(is_hex_dark).unwrap_or(is_dark_bg);
         let fallback_fg = if shape_dark { "#F5F7FA" } else { default_text_color };
         let is_title = sp.contains("type=\"title\"") || sp.contains("type=\"ctrTitle\"");
+        let single_para = paras.len() == 1;
         let mut cur_y = py + 12.0;
 
         for p_xml in paras {
-            // Determine alignment
+            // Determine alignment (titles default to centered when `algn` is inherited from slideLayout/master)
             let align = if p_xml.contains("algn=\"ctr\"") {
                 "middle"
             } else if p_xml.contains("algn=\"r\"") {
                 "end"
+            } else if p_xml.contains("algn=\"l\"") {
+                "start"
+            } else if is_title {
+                "middle"
             } else {
                 "start"
             };
             // Determine font size (OOXML hundredths of a point -> scaled to 1600px canvas)
-            let mut font_pt = if is_title { 38.0_f32 } else { 22.0_f32 };
+            let mut font_pt = if is_title { 44.0_f32 } else { 22.0_f32 };
             let mut bold = is_title;
             let mut color = fallback_fg.to_string();
+            let mut custom_font: Option<String> = None;
 
             if let Some(rpr_pos) = p_xml.find("<a:rPr") {
                 if let Some(rpr_end) = p_xml[rpr_pos..].find('>') {
                     let rpr_tag = &p_xml[rpr_pos..rpr_pos + rpr_end];
                     if let Some(sz) = find_attr(rpr_tag, "sz").and_then(|s| s.parse::<f32>().ok()) {
-                        font_pt = (sz / 100.0).clamp(10.0, 96.0);
+                        font_pt = (sz / 100.0 * autofit_scale).clamp(10.0, 180.0);
                     }
                     if find_attr(rpr_tag, "b") == Some("1") {
                         bold = true;
                     }
                 }
                 if let Some(rpr_close) = p_xml[rpr_pos..].find("</a:rPr>") {
-                    if let Some(hex) = extract_srgb_hex(&p_xml[rpr_pos..rpr_pos + rpr_close]) {
+                    let rpr_body = &p_xml[rpr_pos..rpr_pos + rpr_close];
+                    if let Some(hex) = extract_color_hex(rpr_body, &theme_colors) {
                         color = hex;
+                    }
+                    // Pick East-Asian or Latin typeface (e.g. `华文行楷` -> `STXingkai`)
+                    for tag in ["<a:ea ", "<a:latin "] {
+                        if let Some(fp) = rpr_body.find(tag) {
+                            if let Some(fe) = rpr_body[fp..].find('>') {
+                                if let Some(tf) = find_attr(&rpr_body[fp..fp + fe], "typeface") {
+                                    if !tf.is_empty() && !tf.starts_with('+') {
+                                        custom_font = Some(tf.to_string());
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -491,26 +591,58 @@ fn build_slide_svg(
                 continue;
             }
 
-            let font_px = (font_pt * (canvas_w / 960.0)).clamp(16.0, 120.0);
-            let max_chars = ((pw - 16.0) / (font_px * 0.72)).max(8.0) as usize;
-            let wrapped = wrap_text_cjk(trimmed, max_chars);
+            // 1600px canvas over 960pt (13.33" widescreen) -> 1 pt ≈ 1.667 px; clamp cleanly to fit box width
+            let raw_px = (font_pt * (canvas_w / 960.0)).clamp(16.0, 220.0);
+            let units: usize = trimmed.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+            let fit_px = if is_title && single_para && units > 0 {
+                let max_by_w = (pw * 0.94) / (units as f32 * 0.52);
+                raw_px.min(max_by_w).min(ph * 0.85).max(20.0)
+            } else {
+                raw_px.min(130.0)
+            };
+            let max_chars = ((pw - 16.0) / (fit_px * 0.72)).max(6.0) as usize;
+            let wrapped = if is_title && single_para {
+                vec![trimmed.to_string()]
+            } else {
+                wrap_text_cjk(trimmed, max_chars)
+            };
             let tx = match align {
                 "middle" => px + pw * 0.5,
                 "end" => px + pw - 8.0,
                 _ => px + 8.0,
             };
             let weight = if bold { "bold" } else { "normal" };
-            for wline in wrapped {
-                cur_y += font_px * 1.18;
-                if cur_y > canvas_h - 12.0 {
-                    break;
-                }
+            let family = if let Some(ref cf) = custom_font {
+                let extra = match cf.as_str() {
+                    "华文行楷" => "STXingkai, ",
+                    "华文楷体" => "STKaiti, KaiTi, ",
+                    "华文宋体" => "STSong, SimSun, ",
+                    "微软雅黑" => "Microsoft YaHei, ",
+                    _ => "",
+                };
+                format!("{}, {extra}Microsoft YaHei, PingFang SC, Hiragino Sans GB, STHeiti, Heiti SC, Segoe UI, sans-serif", xml_escape(cf))
+            } else {
+                "Microsoft YaHei, PingFang SC, Hiragino Sans GB, STHeiti, Heiti SC, Segoe UI, sans-serif".to_string()
+            };
+            if is_title && single_para && wrapped.len() == 1 {
+                let base_y = (py + ph * 0.5 + fit_px * 0.35).min(canvas_h - 14.0);
                 svg.push_str(&format!(
-                    r#"<text x="{tx:.1}" y="{cur_y:.1}" fill="{color}" font-family="Microsoft YaHei, PingFang SC, Hiragino Sans GB, STHeiti, Heiti SC, Segoe UI, sans-serif" font-size="{font_px:.1}" font-weight="{weight}" text-anchor="{align}">{}</text>"#,
-                    xml_escape(&wline)
+                    r#"<text x="{tx:.1}" y="{base_y:.1}" fill="{color}" font-family="{family}" font-size="{fit_px:.1}" font-weight="{weight}" text-anchor="{align}">{}</text>"#,
+                    xml_escape(&wrapped[0])
                 ));
+            } else {
+                for wline in wrapped {
+                    cur_y += fit_px * 1.18;
+                    if cur_y > canvas_h - 12.0 {
+                        break;
+                    }
+                    svg.push_str(&format!(
+                        r#"<text x="{tx:.1}" y="{cur_y:.1}" fill="{color}" font-family="{family}" font-size="{fit_px:.1}" font-weight="{weight}" text-anchor="{align}">{}</text>"#,
+                        xml_escape(&wline)
+                    ));
+                }
+                cur_y += fit_px * 0.28;
             }
-            cur_y += font_px * 0.28;
         }
     }
 

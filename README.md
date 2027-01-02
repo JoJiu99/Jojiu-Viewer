@@ -77,7 +77,7 @@ Windows 10/11 (x64) · macOS Universal (Apple Silicon arm64 + Intel x86_64 · ma
   - 自动读取系统显示器 ICC 配置文件并烘焙 GPU `65³` 3D LUT；自动识别 Windows 11 `MHC2` 硬件校准配置，避免 DWM 与软件双重校色导致偏色。
   - 后台定时监听系统 ICC 与 Windows HDR 开关切换，亦可在右侧色彩栏一键点击【刷新】立即热重载。
   - Windows HDR 模式下自动读取系统 `DISPLAYCONFIG_SDR_WHITE_LEVEL` 缩放 UI 与 SDR 图像亮度，解决 HDR 桌面界面发灰问题。
-- **审片示波器与曝光监看**：内置 `768×320` Catmull-Rom 抗锯齿直方图（RGB / R / G / B / 亮度）、`1024×384` DaVinci 风格荧光波形图、独立阴影/高光剪切告警，以及 ARRI / RED / Sony S-Log / 95% IRE 斑马纹伪色曝光监看。
+- **审片示波器与曝光监看**：内置 `768×320` Catmull-Rom 抗锯齿直方图（纯净 RGB 分色曲线与独立亮度/黑白视图）、升级版 `1024×384` DaVinci 风格荧光波形图（静图与视频观感一致且按视频帧率实时驱动刷新）、独立阴影/高光剪切告警，以及支持透明背景避让与视频 `HOOK MAIN` 管线联动的 ARRI / RED / Sony S-Log / 95% IRE 斑马纹伪色曝光监看。
 
 ### 3. 4K / 8K 视频与 HDR10 审片（可选 `libmpv`）
 - **广覆盖视频解码**：动态加载 `libmpv` 支持 MP4、MOV、MKV、WebM、HEVC/H.265、AVI、TS/M2TS、FLV、WMV、ProRes、DNxHR 等主流容器与编码，支持硬件解码与软解切换。
@@ -91,22 +91,25 @@ Windows 10/11 (x64) · macOS Universal (Apple Silicon arm64 + Intel x86_64 · ma
   - Windows 端一次性编译为硬件 **Direct2D 1.1 `ID2D1PathGeometry` / 渐变画刷 / `ID2D1Bitmap`**（含多层嵌套裁剪链与 O(1) 视锥剔除），macOS 端同步采用预编译 **CoreGraphics `CGPath` 视锥直绘**——在 `6%–10000%` 任意缩放与快速拖拽下全程 **0 等待、0 模糊、60–240 FPS**；对含罕见滤镜/遮罩的 SVG 自动无缝回退至高精度 `resvg` 视口渲染。
 - **高速 `.pdf` / `.ai`、纯 Rust `.pptx` 与流式 `.cbz` 漫画包**：
   - `.pdf` / `.ai` 在 Windows（WinRT `PdfDocument`）与 macOS（`CGPDFDocument`）双端内置 **4 文件句柄 LRU 缓存** + **2.4× 大范围过扫预载（边缘 14% 提前后台补全 + 拖拽方向前瞻）**，彻底消除高倍拖拽时的清/糊分界线，同时支持连续滚动与多页导航胶囊。
-  - 纯 Rust 零 Office 依赖解析多页 `.pptx`；新增纯 Rust 流式 **`.cbz` / `.cbr` 漫画归档引擎**（ZIP/ZIP64 尾部直读、RAR4/RAR5 Store 纯 Rust 直读 + 压缩 RAR 管道提取、自然排序过滤 `__MACOSX`、单页原图与连续滚动无缝切换），并完整支持 **Komga `ComicInfo.xml` 漫画元数据与标签解析**。
+  - 纯 Rust 零 Office 依赖解析多页 `.pptx`（支持 `ppt/theme/theme1.xml` 主题色、`normAutofit` 字号缩放与中文字体映射）；新增纯 Rust 流式 **`.cbz` / `.cbr` 漫画归档引擎**（ZIP/ZIP64 尾部直读、RAR4/RAR5 Store 纯 Rust 直读 + 压缩 RAR 管道提取、自然排序过滤 `__MACOSX`、单页原图与连续滚动无缝切换），并完整支持 **Komga `ComicInfo.xml` 漫画元数据与标签解析**。
 - **原生交互式 Markdown 阅读器（`.md` / `.markdown`）**：
   - 支持文档内图片渲染（本地相对/绝对路径含空格路径、Base64 `data:image` 内嵌图、PNG/JPG/WebP/SVG/GIF 等全格式；远程外链图片在离线模式下展示可点击卡片）。
   - 完整支持 HTML `<details>` / `<summary>` 折叠展开块（含 `<details open>` 与多层嵌套），**可点击小三角（▶ / ▼）或标题行实时展开收起**，顶部提供「全部展开 / 全部收起」与字号缩放（`A- / 100% / A+`）。
   - 支持 GFM 表格、围栏代码块、引用与 GitHub Alert（`NOTE`/`TIP`/`WARNING`/`CAUTION`）、任务列表、文档内 `#anchor` 锚点跳转与本地相对文档跳转，并自动生成胶片条文档缩略图。
 
-### 5. 硬件 8× MSAA 3D 模型审片
-- 原生支持 `.3mf`、`.stl`、`.obj`、`.glb`/`.gltf`、`.ply`。
-- Windows 端使用 D3D11 硬件管线、`8×/4×` 硬件 MSAA 抗锯齿、`D32_FLOAT` 深度缓冲、CAD **40° 折痕角法线拆分**与影棚半球柔和光照，兼顾硬边锐度与曲面顺滑度。
+### 5. 硬件 8× MSAA 全彩多贴图 3D 模型审片
+- 原生纯 Rust 支持 **`.3mf`、`.stl`、`.obj`、`.glb`/`.gltf`、`.fbx`、`.blend`、`.ply`** 交互式 3D 渲染与全彩胶片缩略图：
+  - **`.blend`（Blender 2.x–5.0）**：内置多帧 Seekable Zstd（`ruzstd`）解压、Blender 5.0 `Mesh.attribute_storage` 与按对象隔离的 `DATA` 查表、`Image.packedfiles` 打包贴图提取及材质节点树漫反射绑定，离线秒开交互式全彩 3D。
+  - **`.glb` / `.gltf`（glTF 2.0）**：完整支持 PBR 与卡通自发光（`emissiveTexture`）管线、§3.7.3.1 蒙皮绑定姿态防倒伏、`*_lod` 冗余网格自动去重与多材质批次独立贴图采样。
+  - **`.fbx`（Binary v7100–7700 / ASCII）**：支持层级变换、`*_lod` 过滤、内嵌及同目录/`textures/` 外置漫反射贴图加载。
+- Windows 端使用 D3D11 硬件多贴图批次管线、`8×/4×` 硬件 MSAA 抗锯齿、`D32_FLOAT` 深度缓冲、CAD **40° 折痕角法线拆分**与影棚半球柔和光照，兼顾硬边锐度与曲面顺滑度。
 - 支持无死角 360° 四元数轨球旋转、指针锚定缩放、可拖拽旋转与折叠收起的 XYZ 基准方位立方体、`18cm×18cm` 打印热床网格、单模型独立双色外观配色、线框切换以及 3D 缩略图自转开关。
 
 ### 6. 桌面效率交互与全球化
 - **灵活布局、幻灯片与全局淡入淡出**：顶部栏内置可调时长（`0–10s` 输入框与滚轮微调）的**淡入淡出幻灯片播放**，设置与偏好提供**软件全局淡入淡出效果开/关**（统一覆盖主画布/幻灯片、全部面板、HUD、菜单、弹窗与 Toast）；底部胶片条支持按类别筛选、**含子目录**递归浏览、**仅本次**拖入过滤、自由拉伸高度与平滑滚轮滚动；右侧信息栏可自定义各个功能模块开关。
 - **零误触精准悬浮热区**：左上角（导航窗 / 3D XYZ 方位立方体）与左下角（状态栏）折叠小三角仅在鼠标移入对应角区热区时轻柔浮现，左下角 `?` 快捷键圆标紧凑收小并独立避让，画布左右中段切图悬浮箭头收窄为互不重叠热区，各浮窗零遮挡、零误触。
 - **可拖出独立弹窗**：设置与偏好、完整拍摄参数、关于、快捷键指南、开源软件声明均可拖出软件主窗口停放到多屏任意位置。
-- **全局视觉、零缓存持久化配置与语言**：内置 **20 种界面语言**、深色/浅色/跟随系统主题、WCAG 高对比度模式、星级评分持久化、**零磁盘缓存文件的全量菜单与偏好记忆**（Windows 便携版/安装版统一写入用户注册表 `HKCU\Software\JojiuViewer\Prefs`，macOS 便携版存包内 `Resources/prefs.ini`，完整记忆语言/主题/缩放/工具栏与导航窗折叠/RAW还原/含子目录/示波器/伪色/全景视角/文档模式/视频音量与 3D 选项，卸载即彻底清除）与**双端可逆默认文件关联总开关**；全量 UI 图标采用 Apache-2.0 的 Google Material Icons 矢量路径绘制。
+- **全局视觉、零缓存持久化配置与分大类可逆系统关联**：内置 **20 种界面语言**、深色/浅色/跟随系统主题、WCAG 高对比度模式、星级评分持久化、**顶部栏 RAM 监控与幻灯片控件独立显隐开关**、缩放/幻灯片输入框平滑闪烁光标、一键**零反弹内存与工作集清理**（释放 GPU 预读缓存与屏外缩略图后即刻修剪工作集且不触发重解码反弹），以及**四大类独立开关 + 全局总开关 + 可点击交互式「关联与格式说明」弹窗（覆盖 66 种主流扩展名）**的双端可逆系统默认打开方式管理；**零磁盘缓存文件的全量菜单与偏好记忆**（Windows 统一写入 `HKCU\Software\JojiuViewer\Prefs`，macOS 便携版存包内 `Resources/prefs.ini`，卸载即彻底清除）；全量 UI 图标采用 Apache-2.0 的 Google Material Icons 矢量路径绘制。
 
 ---
 
@@ -140,7 +143,7 @@ Windows 10/11 (x64) · macOS Universal (Apple Silicon arm64 + Intel x86_64 · ma
 8. **3D 模型与 CAD（41）**：`3mf`, `amf`, `asy`, `blend`, `dae`, `fbx`, `gltf`, `glb`, `obj`, `ogex`, `ply`, `pov`, `prc`, `stl`, `u3d`, `wrl`, `x3d`, `xgl`, `xvl`, `hsf`, `3df`, `3ds`, `dgn`, `dwf`, `dwg`, `dxf`, `edrw`, `eprt`, `easm`, `igs`, `iges`, `jt`, `step`, `stp`, `3dm`, `3dxml`, `flt`, `ma`, `mb`, `skp`, `xaml`
 9. **天文与科学数据（9）**：`fits`, `fit`, `fts`, `xisf`, `vic`, `asdf`, `h5`, `hdf`, `nc`
 
-> 注：部分商业软件专有格式（如 `.blend`、`.skp`、`.fbx`、`.braw`、`.r3d` 等）在文件包含内嵌预览图时可自动提取预览；若不含预览流则会明确提示对应格式状态。
+> 注：部分商业软件专有格式（如 `.skp`、`.braw`、`.r3d` 等）在文件包含内嵌预览图时可自动提取预览；若不含预览流则会明确提示对应格式状态。`.blend` 与 `.fbx` 已支持纯 Rust 原生 3D 网格解析与交互渲染。
 
 </details>
 
@@ -254,7 +257,7 @@ JOJIU_BUNDLE_HOMEBREW=1 bash "macOS Apple Silicon（M1–M6）一键打包脚本
 ## 八、开源协议与安全边界
 
 - 本项目以 **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)** 开源发布。
-- 完整的无担保免责声明以及全部 **29 项** 第三方开源组件与官方协议链接请查阅 **[LEGAL.md](LEGAL.md)**。
+- 完整的无担保免责声明以及全部 **30 项** 第三方开源组件与官方协议链接请查阅 **[LEGAL.md](LEGAL.md)**。
 - 版本演进记录请查阅 **[CHANGELOG.md](CHANGELOG.md)**。
 
 ---
@@ -319,7 +322,7 @@ Reviewing daily production assets often requires juggling Lightroom for RAWs, Ph
 - **ICC Calibration, Live Refresh & HDR Adaptation**:
   - Automatic OS monitor ICC loading with GPU `65³` 3D LUTs and automatic Windows 11 `MHC2` detection to avoid double-calibration.
   - Periodic background OS ICC/HDR watcher plus one-click manual **Refresh**, along with live Windows `DISPLAYCONFIG_SDR_WHITE_LEVEL` adaptation so UI and SDR assets never appear washed out under Windows HDR.
-- **Studio Scopes & Exposure**: `768×320` Catmull-Rom RGB histogram, `1024×384` DaVinci phosphor waveform, decoupled shadow/highlight clipping alerts, and ARRI / RED / Sony S-Log / 95% IRE Zebra false color.
+- **Studio Scopes & Exposure**: `768×320` Catmull-Rom histogram (clean RGB channels decoupled from dedicated Luma view), upgraded `1024×384` DaVinci phosphor waveform (visually consistent across photos & video, driven live at video container FPS), decoupled shadow/highlight clipping alerts, and alpha-safe + `HOOK MAIN` video-integrated ARRI / RED / Sony S-Log / 95% IRE Zebra false color.
 
 ### 3. 4K / 8K Video & HDR10 Inspection (Optional `libmpv`)
 - Dynamically loads `libmpv` for MP4, MOV, MKV, WebM, HEVC/H.265, AVI, TS/M2TS, FLV, WMV, ProRes, and DNxHR with hardware/software decode switching.
@@ -333,22 +336,25 @@ Reviewing daily production assets often requires juggling Lightroom for RAWs, Ph
   - Compiled once into hardware **Direct2D 1.1 `ID2D1PathGeometry` / gradient brushes / `ID2D1Bitmap`** on Windows and frustum-culled **CoreGraphics `CGPath`** on macOS (including nested clip chains)—delivering **0-blur, 0-latency, 60–240 FPS** pan & zoom from `6%` to `10000%`, with automatic `resvg` fallback for exotic SVG filter/mask effects.
 - **Fast `.pdf` / `.ai`, Pure-Rust `.pptx` & Streaming `.cbz` Comics**:
   - `.pdf` / `.ai` features a **4-file document handle LRU cache** on both Windows (`PdfDocument`) and macOS (`CGPDFDocument`) plus **2.4× wide overscan preloading with 14% preemptive edge refill & pan-direction lead**, eliminating sharp/blurry drag seams while supporting continuous scroll and multi-page navigation.
-  - Zero-Office pure-Rust multi-page `.pptx` viewer and streaming **`.cbz` / `.cbr` comic archive** reader (tail-seek ZIP/ZIP64 Central Directory, pure-Rust Store RAR4/RAR5 + CLI pipe fallback for compressed RAR, natural page sorting, `__MACOSX` filtering, single-page / continuous-scroll modes, and **Komga `ComicInfo.xml` metadata & tag parsing**).
+  - Zero-Office pure-Rust multi-page `.pptx` viewer (with `ppt/theme/theme1.xml` theme colors, `normAutofit` scaling & CJK font mapping) and streaming **`.cbz` / `.cbr` comic archive** reader (tail-seek ZIP/ZIP64 Central Directory, pure-Rust Store RAR4/RAR5 + CLI pipe fallback for compressed RAR, natural page sorting, `__MACOSX` filtering, single-page / continuous-scroll modes, and **Komga `ComicInfo.xml` metadata & tag parsing**).
 - **Native Interactive Markdown Reader (`.md` / `.markdown`)**:
   - Renders local images (including paths with spaces), inline Base64 `data:image` assets, PNG/JPG/WebP/SVG/GIF via the built-in codec engine, and offline clickable cards for remote URLs.
   - Supports HTML `<details>` / `<summary>` collapsible sections (including `<details open>` and nested blocks) with **clickable disclosure triangles (`▶` / `▼`)**, Expand All / Collapse All buttons, and text zoom (`A- / 100% / A+`).
   - Supports GFM tables, fenced code blocks, blockquotes & GitHub Alerts, task lists, in-document `#anchor` jumping, local relative document navigation, and filmstrip thumbnails.
 
-### 5. Hardware 8× MSAA 3D Model Viewer
-- Native `.3mf`, `.stl`, `.obj`, `.glb`/`.gltf`, and `.ply` inspection.
-- D3D11 hardware pipeline on Windows featuring **`8×/4×` hardware MSAA**, `D32_FLOAT` depth buffering, **40° CAD crease-angle normal splitting**, and studio hemisphere lighting.
+### 5. Hardware 8× MSAA Multi-Texture 3D Model Viewer
+- Native pure-Rust interactive 3D rendering & full-color filmstrip thumbnails for **`.3mf`, `.stl`, `.obj`, `.glb`/`.gltf`, `.fbx`, `.blend`, and `.ply`**:
+  - **`.blend` (Blender 2.x–5.0)**: Multi-frame Seekable Zstd (`ruzstd`), Blender 5.0 `Mesh.attribute_storage` with owner-scoped `DATA` lookup, `Image.packedfiles` extraction & node-tree diffuse texture binding.
+  - **`.glb` / `.gltf` (glTF 2.0)**: Full PBR + Toon (`emissiveTexture`) pipeline, §3.7.3.1 bind-pose skinned mesh handling, `*_lod` deduplication & multi-material batched texture sampling.
+  - **`.fbx` (Binary v7100–7700 / ASCII)**: Hierarchical transforms, `*_lod` filtering, embedded & sibling/`textures/` external diffuse texture loading.
+- D3D11 multi-texture batched hardware pipeline on Windows featuring **`8×/4×` hardware MSAA**, `D32_FLOAT` depth buffering, **40° CAD crease-angle normal splitting**, and studio hemisphere lighting.
 - Includes unlimited 360° quaternion orbit, pointer-anchored zoom, draggable & collapsible XYZ orientation cube, `18cm×18cm` print heatbed overlay, per-model independent dual-color styling, wireframe toggle, and optional spinning 3D thumbnails.
 
 ### 6. Ergonomics & Globalization
 - Built-in top-bar **Slideshow playback with fade in/out & editable `0–10s` timer** plus a **Global Fade In / Out** master toggle in Settings (governing canvas/slideshow, all panels, HUD, menus, dialogs & Toasts); category-filtered filmstrip with **Include Subfolders** recursive scanning, **Dropped Only** filter, free height resizing, and smooth wheel scrolling; customizable Inspector modules and collapsible Navigator minimap.
 - **Disjoint Zero-Misclick Hover Controls**: Collapsed top-left (Navigator / 3D XYZ Cube) and bottom-left (Status Bar) micro-triangles gently fade in only when hovering their dedicated corner hot-zones; the compact `22px` `?` shortcuts button sits cleanly clear of the bottom-left triangle, and left/right image-switch hover arrows are tightly scoped to the mid-edges with zero overlap.
 - Detachable top-level windows for Settings, Image Info, About, Shortcuts, and Open-Source Notices.
-- **20 UI languages**, Dark / Light / System themes, WCAG high-contrast mode, **zero-cache persistent user settings & menu state** (Windows portable & installed both persist cleanly in `HKCU\Software\JojiuViewer\Prefs` with zero disk cache files; macOS portable stores inside `.app/Contents/Resources/prefs.ini`, remembering language, theme, zoom, toolbar/navigator collapse, RAW develop, subfolders, scopes, false color, panorama coverage, doc mode, video volume/mute, 3D options & star ratings—completely wiped on uninstall), **reversible OS default-app association switch**, and Apache-2.0 Google Material Icons rendered as crisp vector paths.
+- **20 UI languages**, Dark / Light / System themes, WCAG high-contrast mode, **Settings toggles for Top-Bar RAM Monitor & Slideshow controls**, blinking text-input caret on zoom/slideshow fields, **rebound-free one-click memory & working-set trim**, **4-category reversible OS file association + Master toggle + interactive Format Guide modal (66 extensions across 4 categories)**, **zero-cache persistent user settings & menu state** (Windows persists cleanly in `HKCU\Software\JojiuViewer\Prefs`; macOS portable stores inside `.app/Contents/Resources/prefs.ini`—completely wiped on uninstall), and Apache-2.0 Google Material Icons rendered as crisp vector paths.
 
 ---
 
@@ -466,7 +472,7 @@ bash "macOS Apple Silicon（M1–M6）一键打包脚本/package_macos.sh"
 ## 8. License & Legal Notice
 
 - Released under the **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)**.
-- See **[LEGAL.md](LEGAL.md)** for full warranty/liability disclaimers and all **29** third-party open-source attributions.
+- See **[LEGAL.md](LEGAL.md)** for full warranty/liability disclaimers and all **30** third-party open-source attributions.
 - See **[CHANGELOG.md](CHANGELOG.md)** for release history.
 
 ---

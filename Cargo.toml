@@ -41,6 +41,7 @@ rawler = "0.7"
 kamadak-exif = "0.6"
 rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 zenavif-parse = "0.7"
+ruzstd = "0.7"
 rfd = "0.15"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

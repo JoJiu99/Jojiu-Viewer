@@ -412,7 +412,7 @@ impl Default for Model3dCtrl {
 
 impl Model3dCtrl {
     pub fn is_supported_ext(ext_lower: &str) -> bool {
-        matches!(ext_lower, "stl" | "obj" | "glb" | "ply" | "3mf")
+        matches!(ext_lower, "stl" | "obj" | "glb" | "fbx" | "blend" | "ply" | "3mf")
     }
 
     pub fn current_color(&self) -> Option<([u8; 3], [u8; 3])> {
@@ -434,10 +434,7 @@ impl Model3dCtrl {
             return true;
         }
         self.clear();
-        let Ok(bytes) = std::fs::read(path) else {
-            return false;
-        };
-        if let Some(scene) = jojiu_codec::mesh3d_dec::Mesh3dScene::from_bytes(&bytes, ext_upper) {
+        if let Some(scene) = jojiu_codec::mesh3d_dec::Mesh3dScene::from_path(path, ext_upper) {
             self.path = Some(path.to_path_buf());
             self.scene = Some(scene);
             self.reset_view();

@@ -595,11 +595,15 @@ pub struct WinD3D11Renderer {
     mesh3d_msaa: Option<Mesh3dMsaaTarget>,
     mesh3d_dss: ID3D11DepthStencilState,
     mesh3d_solid_rs: ID3D11RasterizerState,
+    mesh3d_cull_rs: ID3D11RasterizerState,
     mesh3d_wire_rs: ID3D11RasterizerState,
     mesh3d_vb: Option<ID3D11Buffer>,
     mesh3d_vtx_count: u32,
     mesh3d_bed_vb: Option<ID3D11Buffer>,
     mesh3d_bed_vtx_count: u32,
+    mesh3d_tex_srvs: Vec<ID3D11ShaderResourceView>,
+    mesh3d_batches: Vec<(u32, u32, Option<usize>, bool, bool)>,
+    mesh3d_wrap_sampler: ID3D11SamplerState,
 
     // Hardware Discrete-GPU 2D CAD Vector Pipeline (lazily compiled on first DWG/DXF open!)
     cad2d_shaders: OnceLock<Option<(ID3D11VertexShader, ID3D11PixelShader, ID3D11InputLayout)>>,
@@ -710,13 +714,17 @@ cbuffer Mesh3dCB : register(b0) {
     float4 vp_params;  // scale_ndc_x, scale_ndc_y, pan_ndc_x, pan_ndc_y
     float4 col0;       // override_rgb0, use_override
     float4 col1;       // override_rgb1, sdr_white_scale
-    float4 flags;      // is_scrgb_hdr, is_unlit_line, wireframe, 0
+    float4 flags;      // is_scrgb_hdr, is_unlit_line, wireframe, has_base_tex
 };
+
+Texture2D<float4> mesh3d_tex : register(t0);
+SamplerState mesh3d_samp : register(s0);
 
 struct VSIn {
     float3 pos   : POSITION;
     float3 norm  : NORMAL;
     float4 col_t : COLOR;
+    float2 uv    : TEXCOORD0;
 };
 
 struct VSOut {
@@ -724,6 +732,7 @@ struct VSOut {
     float3 norm  : TEXCOORD0;
     float4 col_t : TEXCOORD1;
     float3 wpos  : TEXCOORD2;
+    float2 uv    : TEXCOORD3;
 };
 
 VSOut vs_main(VSIn v) {
@@ -750,6 +759,7 @@ VSOut vs_main(VSIn v) {
     o.norm = rn;
     o.col_t = v.col_t;
     o.wpos = rp;
+    o.uv = v.uv;
     return o;
 }
 
@@ -808,12 +818,22 @@ float4 ps_main(VSOut i) : SV_Target {
         float3 base_c = (col0.w > 0.5)
             ? lerp(col0.rgb, col1.rgb, saturate(i.col_t.w))
             : i.col_t.rgb;
+        bool has_tex = (flags.w > 0.5 && flags.w < 1.5) || (flags.w > 2.5);
+        bool is_unlit = (flags.w > 1.5);
+        if (col0.w < 0.5 && has_tex && i.uv.x >= -0.001) {
+            float4 tex_c = mesh3d_tex.Sample(mesh3d_samp, i.uv);
+            base_c *= tex_c.rgb;
+        }
 
-        float3 diff_light = hemi_amb
-            + float3(0.60, 0.60, 0.59) * kd
-            + float3(0.19, 0.21, 0.24) * kf;
-        float3 spec_light = float3(0.90, 0.94, 1.0) * (spec * 0.28 + kr * 0.12 + fresnel * 0.14);
-        srgb = base_c * diff_light + spec_light;
+        if (is_unlit && col0.w < 0.5) {
+            srgb = base_c;
+        } else {
+            float3 diff_light = hemi_amb
+                + float3(0.60, 0.60, 0.59) * kd
+                + float3(0.19, 0.21, 0.24) * kf;
+            float3 spec_light = float3(0.90, 0.94, 1.0) * (spec * 0.28 + kr * 0.12 + fresnel * 0.14);
+            srgb = base_c * diff_light + spec_light;
+        }
         if (flags.z > 0.5) {
             srgb = lerp(srgb, float3(0.45, 0.78, 1.0), 0.35);
         }
@@ -1416,6 +1436,21 @@ impl WinD3D11Renderer {
                 .CreateRasterizerState(&solid_rs_desc, Some(&mut mesh3d_solid_rs))
                 .map_err(|e| CodecError::DecodeFailed(format!("创建 3D Solid RS 失败: {e}")))?;
 
+            let cull_rs_desc = D3D11_RASTERIZER_DESC {
+                FillMode: D3D11_FILL_SOLID,
+                CullMode: windows::Win32::Graphics::Direct3D11::D3D11_CULL_BACK,
+                FrontCounterClockwise: true.into(),
+                ScissorEnable: true.into(),
+                DepthClipEnable: true.into(),
+                MultisampleEnable: true.into(),
+                AntialiasedLineEnable: true.into(),
+                ..Default::default()
+            };
+            let mut mesh3d_cull_rs = None;
+            device
+                .CreateRasterizerState(&cull_rs_desc, Some(&mut mesh3d_cull_rs))
+                .map_err(|e| CodecError::DecodeFailed(format!("创建 3D Cull RS 失败: {e}")))?;
+
             let wire_rs_desc = D3D11_RASTERIZER_DESC {
                 FillMode: D3D11_FILL_WIREFRAME,
                 CullMode: D3D11_CULL_NONE,
@@ -1469,6 +1504,23 @@ impl WinD3D11Renderer {
             device
                 .CreateSamplerState(&sampler_desc, Some(&mut sampler_opt))
                 .map_err(|e| CodecError::DecodeFailed(format!("创建采样器失败: {e}")))?;
+
+            let wrap_sampler_desc = windows::Win32::Graphics::Direct3D11::D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_ANISOTROPIC,
+                AddressU: windows::Win32::Graphics::Direct3D11::D3D11_TEXTURE_ADDRESS_WRAP,
+                AddressV: windows::Win32::Graphics::Direct3D11::D3D11_TEXTURE_ADDRESS_WRAP,
+                AddressW: windows::Win32::Graphics::Direct3D11::D3D11_TEXTURE_ADDRESS_WRAP,
+                MipLODBias: 0.0,
+                MaxAnisotropy: max_aniso,
+                ComparisonFunc: D3D11_COMPARISON_NEVER,
+                BorderColor: [0.0; 4],
+                MinLOD: 0.0,
+                MaxLOD: f32::MAX,
+            };
+            let mut mesh3d_wrap_sampler = None;
+            device
+                .CreateSamplerState(&wrap_sampler_desc, Some(&mut mesh3d_wrap_sampler))
+                .map_err(|e| CodecError::DecodeFailed(format!("创建 3D 贴图采样器失败: {e}")))?;
 
             let mut pano_sampler_desc = sampler_desc;
             pano_sampler_desc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
@@ -1574,11 +1626,15 @@ impl WinD3D11Renderer {
                 mesh3d_msaa: None,
                 mesh3d_dss: mesh3d_dss.unwrap(),
                 mesh3d_solid_rs: mesh3d_solid_rs.unwrap(),
+                mesh3d_cull_rs: mesh3d_cull_rs.unwrap(),
                 mesh3d_wire_rs: mesh3d_wire_rs.unwrap(),
                 mesh3d_vb: None,
                 mesh3d_vtx_count: 0,
                 mesh3d_bed_vb: None,
                 mesh3d_bed_vtx_count: 0,
+                mesh3d_tex_srvs: Vec::new(),
+                mesh3d_batches: Vec::new(),
+                mesh3d_wrap_sampler: mesh3d_wrap_sampler.unwrap(),
                 cad2d_shaders: OnceLock::new(),
                 cad2d_cb,
                 cad2d_blend: cad2d_blend.unwrap(),
@@ -1717,6 +1773,15 @@ impl WinD3D11Renderer {
                         Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
                         InputSlot: 0,
                         AlignedByteOffset: 24,
+                        InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                        InstanceDataStepRate: 0,
+                    },
+                    D3D11_INPUT_ELEMENT_DESC {
+                        SemanticName: windows::core::s!("TEXCOORD"),
+                        SemanticIndex: 0,
+                        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32_FLOAT,
+                        InputSlot: 0,
+                        AlignedByteOffset: 40,
                         InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
                         InstanceDataStepRate: 0,
                     },
@@ -2540,16 +2605,23 @@ impl WinD3D11Renderer {
         Ok(())
     }
 
-    /// Upload a 3D model's interleaved vertex buffer (`[px, py, pz, nx, ny, nz, cr, cg, cb, grad_t]`)
-    /// + 18cm×18cm heatbed grid directly into discrete GPU VRAM (zero CPU rasterization during interaction!).
-    pub fn upload_mesh3d_gpu(&mut self, verts: &[[f32; 10]], min_y: f32, bed_half: f32) -> CodecResult<()> {
+    /// Upload a 3D model's interleaved vertex buffer (`[px, py, pz, nx, ny, nz, cr, cg, cb, grad_t, u, v]`)
+    /// + per-material batches + multi-textures + 18cm×18cm heatbed grid directly into discrete GPU VRAM!
+    pub fn upload_mesh3d_gpu(
+        &mut self,
+        verts: &[[f32; 12]],
+        batches: &[(u32, u32, Option<usize>, bool, bool)],
+        min_y: f32,
+        bed_half: f32,
+        textures: &[(u32, u32, Vec<u8>)],
+    ) -> CodecResult<()> {
         self.clear_mesh3d_gpu();
         if verts.is_empty() {
             return Ok(());
         }
         unsafe {
             let desc = D3D11_BUFFER_DESC {
-                ByteWidth: (verts.len() * std::mem::size_of::<[f32; 10]>()) as u32,
+                ByteWidth: (verts.len() * std::mem::size_of::<[f32; 12]>()) as u32,
                 Usage: D3D11_USAGE_IMMUTABLE,
                 BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
                 CPUAccessFlags: 0,
@@ -2567,11 +2639,50 @@ impl WinD3D11Renderer {
                 .map_err(|e| CodecError::DecodeFailed(format!("上传 3D 顶点缓冲至 GPU 失败: {e}")))?;
             self.mesh3d_vb = vb;
             self.mesh3d_vtx_count = verts.len() as u32;
+            self.mesh3d_batches = if batches.is_empty() {
+                vec![(0, self.mesh3d_vtx_count, None, true, false)]
+            } else {
+                batches.to_vec()
+            };
+
+            for (tw, th, rgba) in textures {
+                if *tw > 0 && *th > 0 && rgba.len() >= (*tw as usize) * (*th as usize) * 4 {
+                    let tdesc = D3D11_TEXTURE2D_DESC {
+                        Width: *tw,
+                        Height: *th,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Usage: D3D11_USAGE_IMMUTABLE,
+                        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                        CPUAccessFlags: 0,
+                        MiscFlags: 0,
+                    };
+                    let tinit = D3D11_SUBRESOURCE_DATA {
+                        pSysMem: rgba.as_ptr() as *const _,
+                        SysMemPitch: *tw * 4,
+                        SysMemSlicePitch: 0,
+                    };
+                    let mut tex2d = None;
+                    if self.device.CreateTexture2D(&tdesc, Some(&tinit), Some(&mut tex2d)).is_ok() {
+                        if let Some(t2) = tex2d {
+                            let mut srv = None;
+                            if self.device.CreateShaderResourceView(&t2, None, Some(&mut srv)).is_ok() {
+                                if let Some(s) = srv {
+                                    self.mesh3d_tex_srvs.push(s);
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // Build 18cm × 18cm (18×18 grid) heatbed lines with X-red / Y-blue center axes
             let bh = bed_half.max(0.6);
             let by = min_y - 0.008;
-            let mut bed_verts: Vec<[f32; 10]> = Vec::with_capacity(42 * 2);
+            let mut bed_verts: Vec<[f32; 12]> = Vec::with_capacity(42 * 2);
             for i in 0..=18 {
                 let t = -bh + (i as f32 / 18.0) * 2.0 * bh;
                 let (cr, cg, cb) = if i == 9 {
@@ -2581,8 +2692,8 @@ impl WinD3D11Renderer {
                 } else {
                     (0.20, 0.25, 0.33)
                 };
-                bed_verts.push([-bh, by, t, 0.0, 1.0, 0.0, cr, cg, cb, 0.0]);
-                bed_verts.push([bh, by, t, 0.0, 1.0, 0.0, cr, cg, cb, 0.0]);
+                bed_verts.push([-bh, by, t, 0.0, 1.0, 0.0, cr, cg, cb, 0.0, -1.0, -1.0]);
+                bed_verts.push([bh, by, t, 0.0, 1.0, 0.0, cr, cg, cb, 0.0, -1.0, -1.0]);
 
                 let (zr, zg, zb) = if i == 9 {
                     (0.28, 0.62, 0.94) // Center Z-axis blue
@@ -2591,11 +2702,11 @@ impl WinD3D11Renderer {
                 } else {
                     (0.20, 0.25, 0.33)
                 };
-                bed_verts.push([t, by, -bh, 0.0, 1.0, 0.0, zr, zg, zb, 0.0]);
-                bed_verts.push([t, by, bh, 0.0, 1.0, 0.0, zr, zg, zb, 0.0]);
+                bed_verts.push([t, by, -bh, 0.0, 1.0, 0.0, zr, zg, zb, 0.0, -1.0, -1.0]);
+                bed_verts.push([t, by, bh, 0.0, 1.0, 0.0, zr, zg, zb, 0.0, -1.0, -1.0]);
             }
             let bdesc = D3D11_BUFFER_DESC {
-                ByteWidth: (bed_verts.len() * std::mem::size_of::<[f32; 10]>()) as u32,
+                ByteWidth: (bed_verts.len() * std::mem::size_of::<[f32; 12]>()) as u32,
                 Usage: D3D11_USAGE_IMMUTABLE,
                 BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
                 CPUAccessFlags: 0,
@@ -2621,6 +2732,8 @@ impl WinD3D11Renderer {
         self.mesh3d_vtx_count = 0;
         self.mesh3d_bed_vb = None;
         self.mesh3d_bed_vtx_count = 0;
+        self.mesh3d_tex_srvs.clear();
+        self.mesh3d_batches.clear();
         self.mesh3d_msaa = None;
         self.mesh3d_dsv = None;
     }
@@ -3368,7 +3481,7 @@ impl WinD3D11Renderer {
             MinDepth: 0.0,
             MaxDepth: 1.0,
         };
-        let stride: u32 = std::mem::size_of::<[f32; 10]>() as u32;
+        let stride: u32 = std::mem::size_of::<[f32; 12]>() as u32;
         let offset: u32 = 0;
 
         let scissor = RECT {
@@ -3401,6 +3514,7 @@ impl WinD3D11Renderer {
                 return;
             };
             self.context.OMSetRenderTargets(Some(&[Some(active_rtv.clone())]), active_dsv);
+            self.context.OMSetBlendState(None, None, 0xFFFF_FFFF);
             self.context.OMSetDepthStencilState(&self.mesh3d_dss, 0);
             self.context.RSSetViewports(Some(&[vp]));
             self.context.RSSetScissorRects(Some(&[scissor]));
@@ -3437,28 +3551,47 @@ impl WinD3D11Renderer {
                 }
             }
 
-            // 2. Hardware-Accelerated 3D Mesh Draw Call (single GPU draw call!)
-            let cb_mesh = Mesh3dCbData {
-                rot0: [rot_mat[0][0], rot_mat[0][1], rot_mat[0][2], 0.0],
-                rot1: [rot_mat[1][0], rot_mat[1][1], rot_mat[1][2], 0.0],
-                rot2: [rot_mat[2][0], rot_mat[2][1], rot_mat[2][2], 0.0],
-                vp_params: [scale_ndc_x, scale_ndc_y, pan_ndc_x, pan_ndc_y],
-                col0: [c0[0], c0[1], c0[2], use_ov],
-                col1: [c1[0], c1[1], c1[2], self.sdr_white_scale],
-                flags: [is_hdr, 0.0, if wireframe { 1.0 } else { 0.0 }, 0.0],
-            };
-            self.context.UpdateSubresource(
-                &self.mesh3d_cb,
-                0,
-                None,
-                &cb_mesh as *const _ as *const _,
-                0,
-                0,
-            );
-            self.context.RSSetState(if wireframe { &self.mesh3d_wire_rs } else { &self.mesh3d_solid_rs });
+            // 2. Hardware-Accelerated Multi-Material 3D Mesh Draw Batches (per-material texture, culling & unlit!)
+            self.context.PSSetSamplers(0, Some(&[Some(self.mesh3d_wrap_sampler.clone())]));
             self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             self.context.IASetVertexBuffers(0, 1, Some(&Some(vb.clone())), Some(&stride), Some(&offset));
-            self.context.Draw(self.mesh3d_vtx_count, 0);
+            for &(start_v, v_cnt, tex_idx, double_sided, unlit) in &self.mesh3d_batches {
+                if v_cnt == 0 {
+                    continue;
+                }
+                let srv_opt = tex_idx.and_then(|ti| self.mesh3d_tex_srvs.get(ti));
+                let has_tex = if srv_opt.is_some() { 1.0f32 } else { 0.0f32 };
+                if let Some(srv) = srv_opt {
+                    self.context.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+                }
+                let mode_flag = has_tex + if unlit { 2.0 } else { 0.0 };
+                let cb_mesh = Mesh3dCbData {
+                    rot0: [rot_mat[0][0], rot_mat[0][1], rot_mat[0][2], 0.0],
+                    rot1: [rot_mat[1][0], rot_mat[1][1], rot_mat[1][2], 0.0],
+                    rot2: [rot_mat[2][0], rot_mat[2][1], rot_mat[2][2], 0.0],
+                    vp_params: [scale_ndc_x, scale_ndc_y, pan_ndc_x, pan_ndc_y],
+                    col0: [c0[0], c0[1], c0[2], use_ov],
+                    col1: [c1[0], c1[1], c1[2], self.sdr_white_scale],
+                    flags: [is_hdr, 0.0, if wireframe { 1.0 } else { 0.0 }, mode_flag],
+                };
+                self.context.UpdateSubresource(
+                    &self.mesh3d_cb,
+                    0,
+                    None,
+                    &cb_mesh as *const _ as *const _,
+                    0,
+                    0,
+                );
+                let rs = if wireframe {
+                    &self.mesh3d_wire_rs
+                } else if double_sided {
+                    &self.mesh3d_solid_rs
+                } else {
+                    &self.mesh3d_cull_rs
+                };
+                self.context.RSSetState(rs);
+                self.context.Draw(v_cnt, start_v);
+            }
 
             // Hardware Resolve 8×/4× MSAA -> single-sample premultiplied RGBA & composite seamlessly onto swapchain!
             if use_msaa {

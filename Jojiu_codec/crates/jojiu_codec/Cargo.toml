@@ -30,3 +30,4 @@ zenavif-parse.workspace = true
 jxl-oxide = "0.12"
 flate2 = "1"
 weezl = "0.1"
+ruzstd.workspace = true

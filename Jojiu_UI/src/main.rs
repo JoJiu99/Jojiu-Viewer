@@ -583,8 +583,8 @@ fn run_windows(initial_path: Option<PathBuf>) {
                 GpuUploadOp::ClearDocPages => {
                     state.doc_page_textures.clear();
                 }
-                GpuUploadOp::UploadMesh3dGpu { verts, min_y, bed_half } => {
-                    let _ = state.renderer.upload_mesh3d_gpu(&verts, min_y, bed_half);
+                GpuUploadOp::UploadMesh3dGpu { verts, batches, min_y, bed_half, textures } => {
+                    let _ = state.renderer.upload_mesh3d_gpu(&verts, &batches, min_y, bed_half, &textures);
                 }
                 GpuUploadOp::ClearMesh3dGpu => {
                     state.renderer.clear_mesh3d_gpu();
@@ -629,6 +629,12 @@ fn run_windows(initial_path: Option<PathBuf>) {
                 }
                 GpuUploadOp::SetUiLocale { font_family, locale } => {
                     state.renderer.set_ui_locale(font_family, locale);
+                }
+                GpuUploadOp::TrimWorkingSet => {
+                    trim_process_working_set();
+                    let ram_now = state.renderer.telemetry().private_working_set_mb as f32;
+                    state.app.force_refresh_ram_readout(ram_now);
+                    needs_delayed_trim = true;
                 }
             }
             state.app.dirty = true;
@@ -1120,6 +1126,11 @@ fn run_macos(initial_path: Option<PathBuf>) {
                 }
                 GpuUploadOp::ClearVector2dGpu => {
                     renderer.clear_vector2d_gpu();
+                }
+                GpuUploadOp::TrimWorkingSet => {
+                    trim_process_working_set();
+                    let ram_now = renderer.telemetry().private_working_set_mb as f32;
+                    app.force_refresh_ram_readout(ram_now);
                 }
                 GpuUploadOp::UploadRawSensorGpu { .. }
                 | GpuUploadOp::UploadPrefetchRawGpu { .. }

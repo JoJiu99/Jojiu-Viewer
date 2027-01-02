@@ -14,8 +14,9 @@ use crate::about_oss::{
     APP_VERSION,
 };
 use crate::dialogs::{
-    emit_image_info_modal, emit_shortcuts_modal, format_image_info_plain_text, load_prefs,
-    load_ratings, save_prefs, save_ratings, set_image_file_associations, DialogAction, ViewerPrefs,
+    emit_assoc_guide_modal, emit_image_info_modal, emit_shortcuts_modal,
+    format_image_info_plain_text, load_prefs, load_ratings, save_prefs, save_ratings,
+    set_image_file_associations, DialogAction, ViewerPrefs,
 };
 use crate::i18n::AppLang;
 use crate::markdown_view::{MarkdownAction, MarkdownExternalEffect, MarkdownViewCtrl};
@@ -220,6 +221,16 @@ impl MediaEntry {
             rating: 0,
         }
     }
+
+    #[inline]
+    pub fn is_doc_or_3d(&self) -> bool {
+        matches!(
+            self.ext_upper.as_str(),
+            "PDF" | "AI" | "PPTX" | "CBZ" | "CBR" | "CDR" | "EPS" | "PS" | "DWG" | "DXF"
+                | "MD" | "MARKDOWN" | "OBJ" | "STL" | "GLB" | "GLTF" | "FBX" | "BLEND"
+                | "PLY" | "3MF"
+        )
+    }
 }
 
 /// Metadata retained after uploading the frame to GPU VRAM & immediately dropping the CPU pixel buffer.
@@ -332,11 +343,13 @@ pub enum GpuUploadOp {
     EvictDocPage(u32),
     /// Clear all virtualized PDF/AI/PPTX page textures when switching files or leaving continuous mode.
     ClearDocPages,
-    /// Upload interleaved 3D mesh vertices + 18cm×18cm heatbed to discrete GPU VRAM (120-240 FPS!).
+    /// Upload interleaved 3D mesh vertices + multi-material batches & textures + 18cm×18cm heatbed to discrete GPU VRAM!
     UploadMesh3dGpu {
-        verts: Vec<[f32; 10]>,
+        verts: Vec<[f32; 12]>,
+        batches: Vec<(u32, u32, Option<usize>, bool, bool)>,
         min_y: f32,
         bed_half: f32,
+        textures: Vec<(u32, u32, Vec<u8>)>,
     },
     /// Clear active GPU 3D mesh vertex buffer when leaving 3D mode.
     ClearMesh3dGpu,
@@ -362,6 +375,8 @@ pub enum GpuUploadOp {
     SetUiScale(f32),
     /// Switch DirectWrite native OS font family & BCP-47 locale for all 20 languages.
     SetUiLocale { font_family: &'static str, locale: &'static str },
+    /// Trim OS process working set AFTER preceding GPU evictions complete, then immediately refresh RAM readout.
+    TrimWorkingSet,
 }
 
 enum DecodeRequestMsg {
@@ -529,6 +544,10 @@ enum HitAction {
     ToggleInspSection(u8),
     ToggleSettingsLangDrop,
     ToggleImageAssoc,
+    ToggleAssocCategory(crate::dialogs::AssocCategory),
+    OpenAssocGuide,
+    ToggleShowTopRam,
+    ToggleShowTopSlideshow,
     ToggleRawSensor,
     TogglePanoMenu,
     SetPanoMode(PanoMode),
@@ -642,7 +661,15 @@ pub struct ViewerApp {
     pub slideshow_input_text: String,
     pub slideshow_input_fresh: bool,
     slideshow_input_rect: Option<RectF>,
+    input_caret_epoch: Instant,
+    input_caret_last_on: bool,
     pub image_assoc_enabled: bool,
+    pub assoc_images: bool,
+    pub assoc_raw: bool,
+    pub assoc_video: bool,
+    pub assoc_docs_3d: bool,
+    pub show_top_ram: bool,
+    pub show_top_slideshow: bool,
     pub single_key_shortcuts: bool,
     pub dropped_only: bool,
     pub include_subfolders: bool,
@@ -661,6 +688,7 @@ pub struct ViewerApp {
     pub show_app_menu: bool,
     pub show_image_info: bool,
     pub show_shortcuts: bool,
+    pub show_assoc_guide: bool,
     pub show_about: bool,
     pub show_oss_notices: bool,
     pub lang_scroll_y: f32,
@@ -829,6 +857,7 @@ pub struct ViewerApp {
     next_cache_slot_id: u64,
     active_color_tx: GpuColorTransform,
     prefetch_requested_for: Option<(PathBuf, bool)>,
+    prefetch_suppressed_after_trim: bool,
     last_fg_settled_at: Instant,
     tile_req_tx: mpsc::Sender<(u64, Arc<TilePyramid>, TileCoord)>,
     stream_tile_state: Arc<(Mutex<StreamTileShared>, Condvar)>,
@@ -1110,7 +1139,7 @@ impl ViewerApp {
                             raw_sensor_mode,
                             wide_gamut_hdr,
                         ) {
-                            if gen_ref.load(Ordering::Acquire) == gen {
+                            if !fg_flag.load(Ordering::Acquire) && gen_ref.load(Ordering::Acquire) == gen {
                                 let _ = prefetch_res_tx.send((gen, res));
                                 fire_wake(&wake_ref);
                             }
@@ -1810,11 +1839,12 @@ impl ViewerApp {
                             let custom_col = col_arc.lock().ok().and_then(|g| g.get(&path).copied());
                             // Constrained / HDD PCs render 1 crisp static frame instead of 24-frame turntable!
                             let n_frames = if eng.hardware.allow_3d_spin_thumbs(is_hdd) { 24 } else { 1 };
+                            let edge = if n_frames == 1 { 180 } else { 128 };
                             if let Some((w, h, frames)) =
                                 jojiu_codec::mesh3d_dec::render_mesh3d_spin_frames_with_color(
                                     &path,
                                     &ext_low.to_ascii_uppercase(),
-                                    104,
+                                    edge,
                                     n_frames,
                                     custom_col,
                                 )
@@ -2052,7 +2082,15 @@ impl ViewerApp {
             slideshow_input_text: String::new(),
             slideshow_input_fresh: false,
             slideshow_input_rect: None,
+            input_caret_epoch: Instant::now(),
+            input_caret_last_on: true,
             image_assoc_enabled: prefs.image_assoc_enabled,
+            assoc_images: prefs.assoc_images,
+            assoc_raw: prefs.assoc_raw,
+            assoc_video: prefs.assoc_video,
+            assoc_docs_3d: prefs.assoc_docs_3d,
+            show_top_ram: prefs.show_top_ram,
+            show_top_slideshow: prefs.show_top_slideshow,
             single_key_shortcuts: prefs.single_key_shortcuts,
             dropped_only: prefs.dropped_only,
             include_subfolders: prefs.include_subfolders,
@@ -2069,6 +2107,7 @@ impl ViewerApp {
             show_app_menu: false,
             show_image_info: false,
             show_shortcuts: false,
+            show_assoc_guide: false,
             show_about: false,
             show_oss_notices: false,
             lang_scroll_y: 0.0,
@@ -2213,6 +2252,7 @@ impl ViewerApp {
             next_cache_slot_id: 1,
             active_color_tx: GpuColorTransform::Identity,
             prefetch_requested_for: None,
+            prefetch_suppressed_after_trim: false,
             last_fg_settled_at: Instant::now(),
             tile_req_tx,
             stream_tile_state,
@@ -2352,7 +2392,13 @@ impl ViewerApp {
             nav_collapsed: self.nav_collapsed,
             filmstrip_height: self.filmstrip_height,
             dblclick_rel_zoom: self.dblclick_rel_zoom,
-            image_assoc_enabled: self.image_assoc_enabled,
+            image_assoc_enabled: self.assoc_images || self.assoc_raw || self.assoc_video || self.assoc_docs_3d,
+            assoc_images: self.assoc_images,
+            assoc_raw: self.assoc_raw,
+            assoc_video: self.assoc_video,
+            assoc_docs_3d: self.assoc_docs_3d,
+            show_top_ram: self.show_top_ram,
+            show_top_slideshow: self.show_top_slideshow,
             single_key_shortcuts: self.single_key_shortcuts,
             dropped_only: self.dropped_only,
             include_subfolders: self.include_subfolders,
@@ -2658,14 +2704,33 @@ impl ViewerApp {
     /// returns the exact remaining milliseconds until the next frame so the event loop sleeps at ~0% CPU
     /// instead of spinning at 333 Hz!
     pub fn anim_only_wait_ms(&self) -> Option<u32> {
-        if self.anim_frames.is_empty() || !self.anim_playing || self.needs_high_rate_tick() {
+        if self.needs_high_rate_tick() {
             return None;
         }
-        let idx = self.anim_idx % self.anim_frames.len();
-        let delay_ms = self.anim_frames[idx].3.max(16) as u64;
-        let elapsed = self.anim_last_tick.elapsed().as_millis() as u64;
-        let rem = delay_ms.saturating_sub(elapsed);
-        Some(rem.clamp(4, 2000) as u32)
+        let mut best: Option<u32> = None;
+        if !self.anim_frames.is_empty() && self.anim_playing {
+            let idx = self.anim_idx % self.anim_frames.len();
+            let delay_ms = self.anim_frames[idx].3.max(16) as u64;
+            let elapsed = self.anim_last_tick.elapsed().as_millis() as u64;
+            let rem = delay_ms.saturating_sub(elapsed).clamp(4, 2000) as u32;
+            best = Some(rem);
+        }
+        if self.zoom_input_active || self.slideshow_input_active {
+            best = Some(best.map_or(265, |b| b.min(265)));
+        }
+        best
+    }
+
+    /// Upload the current Navigator minimap texture (`THUMB_ID_NAV`).
+    fn sync_nav_thumb(&mut self) {
+        if let Some((w, h, rgba)) = &self.last_scope_rgba {
+            self.pending_gpu_ops.push(GpuUploadOp::UploadThumb {
+                id: THUMB_ID_NAV,
+                w: *w,
+                h: *h,
+                rgba: rgba.clone(),
+            });
+        }
     }
 
     /// True while the user is actively dragging, panning, or smooth-zooming the canvas
@@ -2769,6 +2834,7 @@ impl ViewerApp {
             base || self.show_app_menu
                 || self.show_image_info
                 || self.show_shortcuts
+                || self.show_assoc_guide
                 || self.show_about
                 || self.show_oss_notices
         }
@@ -2782,6 +2848,8 @@ impl ViewerApp {
         }
         if self.show_oss_notices {
             Some((5, 840.0, 640.0))
+        } else if self.show_assoc_guide {
+            Some((6, 680.0, 560.0))
         } else if self.show_about {
             Some((4, 620.0, 670.0))
         } else if self.show_shortcuts {
@@ -2893,6 +2961,13 @@ impl ViewerApp {
                     self.modal_scroll_tracks.push((ScrollTarget::OssNotices, track, self.oss_max_scroll));
                 }
             }
+            6 => {
+                let mut dhits = Vec::new();
+                emit_assoc_guide_modal(mw, mh, true, pal, self.lang, &mut cmds, &mut dhits);
+                for (r, a) in dhits {
+                    self.modal_hit_regions.push((r, HitAction::Dialog(a)));
+                }
+            }
             _ => {}
         }
         Some((kind, mw, mh, cmds))
@@ -2962,6 +3037,8 @@ impl ViewerApp {
             PlatformEvent::KeyDown { key: KeyCode::Escape, .. } => {
                 if self.show_oss_notices {
                     self.show_oss_notices = false;
+                } else if self.show_assoc_guide {
+                    self.show_assoc_guide = false;
                 } else if self.show_about {
                     self.show_about = false;
                 } else if self.show_shortcuts {
@@ -3389,6 +3466,13 @@ impl ViewerApp {
         }
     }
 
+    /// Immediate RAM readout refresh right after an explicit user-triggered `清理` memory trim.
+    pub fn force_refresh_ram_readout(&mut self, cur_ram_mb: f32) {
+        self.last_status_tick = Instant::now();
+        self.last_reported_ram_mb = cur_ram_mb;
+        self.dirty = true;
+    }
+
     /// Insert an item into the bounded bidirectional GPU VRAM slide cache and evict oldest slots.
     fn insert_slide_cache_entry(&mut self, item: PrefetchReadyItem) -> u64 {
         let cap = self.engine.hardware.slide_cache_slots(self.current_on_hdd).max(1);
@@ -3493,6 +3577,7 @@ impl ViewerApp {
         self.thumb_rgba_cache.clear();
         self.thumb_3d_spin.clear();
         self.inflight_thumbs.clear();
+        self.prefetch_suppressed_after_trim = false;
         self.clear_slide_cache();
         if let Ok(mut q) = self.thumb_queue.0.lock() {
             q.clear();
@@ -3664,6 +3749,7 @@ impl ViewerApp {
         self.thumb_rgba_cache.clear();
         self.thumb_3d_spin.clear();
         self.inflight_thumbs.clear();
+        self.prefetch_suppressed_after_trim = false;
         self.clear_slide_cache();
         self.close_current_file();
     }
@@ -3686,6 +3772,7 @@ impl ViewerApp {
         self.thumb_rgba_cache.clear();
         self.thumb_3d_spin.clear();
         self.inflight_thumbs.clear();
+        self.prefetch_suppressed_after_trim = false;
         self.clear_slide_cache();
 
         self.rebuild_filtered_indices();
@@ -3718,6 +3805,7 @@ impl ViewerApp {
         self.thumb_rgba_cache.clear();
         self.thumb_3d_spin.clear();
         self.inflight_thumbs.clear();
+        self.prefetch_suppressed_after_trim = false;
         self.clear_slide_cache();
         self.rebuild_filtered_indices();
         self.select_entry(insert_at);
@@ -3735,15 +3823,10 @@ impl ViewerApp {
                 }
                 match self.filter_cat {
                     FilterCat::All => true,
-                    FilterCat::Photo => e.category == MediaCategory::Image,
+                    FilterCat::Photo => e.category == MediaCategory::Image && !e.is_doc_or_3d(),
                     FilterCat::Raw => e.category == MediaCategory::Raw,
                     FilterCat::Video => e.category == MediaCategory::Video,
-                    FilterCat::Doc => {
-                        matches!(
-                            e.ext_upper.as_str(),
-                            "PDF" | "AI" | "PPTX" | "CBZ" | "CBR" | "CDR" | "EPS" | "PS" | "DWG" | "DXF" | "MD" | "MARKDOWN" | "OBJ" | "STL" | "GLB" | "GLTF" | "PLY" | "3MF"
-                        )
-                    }
+                    FilterCat::Doc => e.is_doc_or_3d(),
                 }
             })
             .map(|(i, _)| i)
@@ -3762,6 +3845,7 @@ impl ViewerApp {
         let since_prev_step = now.duration_since(self.last_step_at);
         let rapid_scrub = !force_full_res && pdf_page == 0 && since_prev_step < Duration::from_millis(220);
         self.last_step_at = now;
+        self.prefetch_suppressed_after_trim = false;
 
         self.selected_entry = Some(entry_idx);
         if !self.selected_entries.contains(&entry_idx) {
@@ -3985,11 +4069,17 @@ impl ViewerApp {
                 // Upload full mesh ONCE to discrete GPU VRAM (RTX / Radeon / Arc D3D11 hardware 3D!)
                 if self.use_gpu_mesh3d {
                     if let Some(scene) = self.model3d.scene.as_ref() {
-                        let (verts, min_y, bed_half) = scene.export_gpu_mesh();
+                        let (verts, raw_batches, min_y, bed_half, textures) = scene.export_gpu_mesh();
+                        let batches = raw_batches
+                            .into_iter()
+                            .map(|b| (b.start_vertex, b.vertex_count, b.tex_idx, b.double_sided, b.unlit))
+                            .collect();
                         self.pending_gpu_ops.push(GpuUploadOp::UploadMesh3dGpu {
                             verts,
+                            batches,
                             min_y,
                             bed_half,
+                            textures,
                         });
                     }
                     // Render ONE tiny fast 220px snapshot purely for Histogram/Waveform scope!
@@ -4134,12 +4224,7 @@ impl ViewerApp {
                     h: sh,
                     rgba: srgba,
                 });
-                self.pending_gpu_ops.push(GpuUploadOp::UploadThumb {
-                    id: THUMB_ID_NAV,
-                    w: pref.nav_rgba.0,
-                    h: pref.nav_rgba.1,
-                    rgba: pref.nav_rgba.2,
-                });
+                self.sync_nav_thumb();
                 self.dirty = true;
                 return;
             }
@@ -4152,9 +4237,9 @@ impl ViewerApp {
             }
         }
 
-        // Only promote low-res filmstrip thumbnail proxy during rapid arrow-key scrubbing (`rapid_scrub`),
-        // so normal single clicks/switches NEVER flash a blurry 200px stretched thumbnail!
-        if rapid_scrub && !force_full_res && pdf_page == 0 {
+        // ALWAYS swap the preview canvas immediately when a filmstrip thumbnail proxy is cached
+        // (whether slow or fast Left/Right arrow navigation), so the preview NEVER stays stuck on the previous image!
+        if !force_full_res && pdf_page == 0 {
             if let Some((tw, th, trgba)) = self.thumb_rgba_cache.get(&entry_idx) {
                 let proxy_frame = FrameImage {
                     width: *tw,
@@ -4180,7 +4265,7 @@ impl ViewerApp {
                     tex_height: *th,
                     file_bytes: 0,
                     decode_ms: 0.5,
-                    format_label: "高速连切预览".into(),
+                    format_label: if rapid_scrub { "高速连切预览".into() } else { "瞬切加载中...".into() },
                     backend_label: "Instant Swap".into(),
                     source_bits: 8,
                     chroma_label: "...".into(),
@@ -4530,6 +4615,7 @@ impl ViewerApp {
             || self.show_oss_notices
             || self.show_image_info
             || self.show_shortcuts
+            || self.show_assoc_guide
             || self.show_app_menu;
         let in_canvas = canvas.contains(self.mouse_x, self.mouse_y) && !modal_open;
         // Strictly disjoint, compact hot zones so NO floating overlay can ever interfere or misclick:
@@ -5032,6 +5118,14 @@ impl ViewerApp {
             }
         }
 
+        if self.zoom_input_active || self.slideshow_input_active {
+            let caret_on = (self.input_caret_epoch.elapsed().as_millis() / 530) % 2 == 0;
+            if caret_on != self.input_caret_last_on {
+                self.input_caret_last_on = caret_on;
+                changed = true;
+            }
+        }
+
         // One-shot crisp settle frame 65 ms after dragging/zooming stops (restores 100% exact Lanczos-3!)
         if self.motion_settle_pending && !self.is_canvas_in_motion() {
             self.motion_settle_pending = false;
@@ -5077,12 +5171,7 @@ impl ViewerApp {
                         h: sh,
                         rgba: srgba,
                     });
-                    self.pending_gpu_ops.push(GpuUploadOp::UploadThumb {
-                        id: THUMB_ID_NAV,
-                        w: nav_rgba.0,
-                        h: nav_rgba.1,
-                        rgba: nav_rgba.2,
-                    });
+                    self.sync_nav_thumb();
                     self.engine.cache.clear();
                     if self.allow_auto_working_set_trim() {
                         trim_process_working_set();
@@ -5156,12 +5245,7 @@ impl ViewerApp {
                         h: sh,
                         rgba: srgba,
                     });
-                    self.pending_gpu_ops.push(GpuUploadOp::UploadThumb {
-                        id: THUMB_ID_NAV,
-                        w: nav_rgba.0,
-                        h: nav_rgba.1,
-                        rgba: nav_rgba.2,
-                    });
+                    self.sync_nav_thumb();
                     self.engine.cache.clear();
                     if self.allow_auto_working_set_trim() {
                         trim_process_working_set();
@@ -5206,12 +5290,7 @@ impl ViewerApp {
                         h: sh,
                         rgba: srgba,
                     });
-                    self.pending_gpu_ops.push(GpuUploadOp::UploadThumb {
-                        id: THUMB_ID_NAV,
-                        w: nav_rgba.0,
-                        h: nav_rgba.1,
-                        rgba: nav_rgba.2,
-                    });
+                    self.sync_nav_thumb();
                     self.engine.cache.clear();
                     if self.allow_auto_working_set_trim() {
                         trim_process_working_set();
@@ -5263,12 +5342,17 @@ impl ViewerApp {
             changed = true;
         }
 
-        // Drain bidirectional VRAM slide cache prefetch results (CPU pixels drop immediately on upload!)
+        // Drain bidirectional VRAM slide cache prefetch results (drop stale jobs immediately to keep RAM lean!)
         while let Ok((gen, res)) = self.prefetch_rx.try_recv() {
             if gen != cur_gen {
                 continue;
             }
             self.prefetch_requested_for = None;
+            if self.prefetch_suppressed_after_trim
+                || self.engine.hardware.slide_cache_slots(self.current_on_hdd) == 0
+            {
+                continue;
+            }
             match res {
                 PrefetchWorkerRes::Frame { item, frame } => {
                     self.record_lut_key(&item.color_tx);
@@ -5568,6 +5652,7 @@ impl ViewerApp {
 
     fn maybe_schedule_next_prefetch(&mut self) {
         if !self.engine.hardware.allow_n1_prefetch(self.current_on_hdd)
+            || self.prefetch_suppressed_after_trim
             || self.fg_decoding.load(Ordering::Acquire)
             || self.loading_label.is_some()
             || self.filtered_indices.len() <= 1
@@ -5587,9 +5672,12 @@ impl ViewerApp {
             .engine
             .hardware
             .slide_cache_slots(self.current_on_hdd)
-            .min(3);
+            .min(2);
+        if max_neighbors == 0 {
+            return;
+        }
         let dir = if self.last_step_dir >= 0 { 1isize } else { -1isize };
-        let offsets: [isize; 3] = [dir, -dir, dir * 2];
+        let offsets: [isize; 2] = [dir, -dir];
 
         for &off in offsets.iter().take(max_neighbors) {
             let cand_fpos = (fpos as isize + off).rem_euclid(len) as usize;
@@ -6000,7 +6088,7 @@ impl ViewerApp {
     }
 
     fn request_visible_filmstrip_thumbs(&mut self) {
-        if !self.is_filmstrip_visible() || self.filtered_indices.is_empty() {
+        if self.filtered_indices.is_empty() {
             return;
         }
         // Main-First I/O Gate: on HDD or constrained (<= 4 GB RAM / <= 2-core) hardware,
@@ -6010,6 +6098,42 @@ impl ViewerApp {
                 || self.loading_label.is_some()
                 || self.last_fg_settled_at.elapsed() < Duration::from_millis(120))
         {
+            return;
+        }
+        // When filmstrip is collapsed: STRICTLY ZERO background thumbnail I/O on HDD or low-RAM/constrained PCs!
+        // On fast SSD + ample-RAM PCs only, pre-warm a small ±4 window so rapid arrow keys stay responsive.
+        if !self.is_filmstrip_visible() {
+            if self.current_on_hdd || self.engine.hardware.is_constrained() || self.prefetch_suppressed_after_trim {
+                return;
+            }
+            let Some(cur_sel) = self.selected_entry else {
+                return;
+            };
+            let Some(fpos) = self.filtered_indices.iter().position(|&i| i == cur_sel) else {
+                return;
+            };
+            let start = fpos.saturating_sub(4);
+            let end = (fpos + 5).min(self.filtered_indices.len());
+            let (lock, cv) = &*self.thumb_queue;
+            let mut queued = false;
+            if let Ok(mut q) = lock.lock() {
+                for p in start..end {
+                    let entry_idx = self.filtered_indices[p];
+                    if !self.loaded_thumb_set.contains(&entry_idx) && !self.inflight_thumbs.contains(&entry_idx) {
+                        if let Some(e) = self.entries.get(entry_idx) {
+                            let ext_low = e.path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                            if !VideoCtrl::is_video_ext(&ext_low) {
+                                self.inflight_thumbs.insert(entry_idx);
+                                q.push_back((entry_idx, e.path.clone()));
+                                queued = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if queued {
+                cv.notify_all();
+            }
             return;
         }
         let (_, _, card_step) = self.filmstrip_card_metrics();
@@ -6046,25 +6170,28 @@ impl ViewerApp {
                 }
             }
         }
-        // 2. Adjacent lookahead cards queue at BACK (tight ±8 window for videos so visible video thumbs finish first!)
-        for fpos in (pre_start..first).chain(vis_end..pre_end) {
-            let entry_idx = self.filtered_indices[fpos];
-            if !self.loaded_thumb_set.contains(&entry_idx) && !self.inflight_thumbs.contains(&entry_idx) {
-                if let Some(e) = self.entries.get(entry_idx) {
-                    let ext_low = e.path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-                    if VideoCtrl::is_video_ext(&ext_low) {
-                        let dist = if fpos < first { first - fpos } else { fpos - vis_end };
-                        if dist <= 8 {
-                            if let Some(vq) = vid_guard.as_mut() {
-                                self.inflight_thumbs.insert(entry_idx);
-                                vq.push_back((entry_idx, e.path.clone()));
-                                queued_vid = true;
+        // 2. Adjacent lookahead cards queue at BACK (suppressed right after user clicks `清理` until
+        // the user scrolls the filmstrip or switches files, preventing an immediate disk reload RAM spike!)
+        if !self.prefetch_suppressed_after_trim {
+            for fpos in (pre_start..first).chain(vis_end..pre_end) {
+                let entry_idx = self.filtered_indices[fpos];
+                if !self.loaded_thumb_set.contains(&entry_idx) && !self.inflight_thumbs.contains(&entry_idx) {
+                    if let Some(e) = self.entries.get(entry_idx) {
+                        let ext_low = e.path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                        if VideoCtrl::is_video_ext(&ext_low) {
+                            let dist = if fpos < first { first - fpos } else { fpos - vis_end };
+                            if dist <= 8 {
+                                if let Some(vq) = vid_guard.as_mut() {
+                                    self.inflight_thumbs.insert(entry_idx);
+                                    vq.push_back((entry_idx, e.path.clone()));
+                                    queued_vid = true;
+                                }
                             }
+                        } else if let Some(q) = img_guard.as_mut() {
+                            self.inflight_thumbs.insert(entry_idx);
+                            q.push_back((entry_idx, e.path.clone()));
+                            queued_img = true;
                         }
-                    } else if let Some(q) = img_guard.as_mut() {
-                        self.inflight_thumbs.insert(entry_idx);
-                        q.push_back((entry_idx, e.path.clone()));
-                        queued_img = true;
                     }
                 }
             }
@@ -6144,6 +6271,7 @@ impl ViewerApp {
                         let usable = (tr.w - thumb_w).max(1.0);
                         let frac = ((x - self.strip_scroll_grab_dx - tr.x) / usable).clamp(0.0, 1.0);
                         self.filmstrip_scroll_x = frac * max_sx;
+                        self.prefetch_suppressed_after_trim = false;
                         self.dirty = true;
                     }
                 } else if let Some(sb) = self.dragging_scrollbar {
@@ -6339,6 +6467,8 @@ impl ViewerApp {
                             self.show_zoom_menu = false;
                             self.zoom_input_active = true;
                             self.zoom_input_fresh = true;
+                            self.input_caret_epoch = Instant::now();
+                            self.input_caret_last_on = true;
                             self.zoom_input_text = format!("{}", (self.rel_zoom() * 100.0).round().max(1.0) as u32);
                             self.dirty = true;
                             return;
@@ -6408,6 +6538,7 @@ impl ViewerApp {
                             self.filmstrip_scroll_x = frac * max_sx;
                         }
                         self.dragging_strip_scroll = true;
+                        self.prefetch_suppressed_after_trim = false;
                         self.dirty = true;
                         return;
                     }
@@ -6649,7 +6780,7 @@ impl ViewerApp {
                     self.dirty = true;
                     return;
                 }
-                if self.show_shortcuts {
+                if self.show_shortcuts || self.show_assoc_guide {
                     return;
                 }
                 if self.show_lang_menu {
@@ -6689,6 +6820,7 @@ impl ViewerApp {
                     let (_, _, card_step) = self.filmstrip_card_metrics();
                     let max_sx = (self.filtered_indices.len() as f32 * card_step - self.win_w + 24.0).max(0.0);
                     self.filmstrip_scroll_x = (self.filmstrip_scroll_x - delta_y * (card_step * 1.4)).clamp(0.0, max_sx);
+                    self.prefetch_suppressed_after_trim = false;
                     self.dirty = true;
                     return;
                 }
@@ -6838,6 +6970,8 @@ impl ViewerApp {
                         if self.slideshow_input_text.len() < 4 {
                             self.slideshow_input_text.push(ch);
                         }
+                        self.input_caret_epoch = Instant::now();
+                        self.input_caret_last_on = true;
                         self.dirty = true;
                         return;
                     }
@@ -6849,6 +6983,8 @@ impl ViewerApp {
                             } else {
                                 self.slideshow_input_text.pop();
                             }
+                            self.input_caret_epoch = Instant::now();
+                            self.input_caret_last_on = true;
                             self.dirty = true;
                             return;
                         }
@@ -6894,6 +7030,8 @@ impl ViewerApp {
                         if self.zoom_input_text.len() < 5 {
                             self.zoom_input_text.push(ch);
                         }
+                        self.input_caret_epoch = Instant::now();
+                        self.input_caret_last_on = true;
                         self.dirty = true;
                         return;
                     }
@@ -6905,6 +7043,8 @@ impl ViewerApp {
                             } else {
                                 self.zoom_input_text.pop();
                             }
+                            self.input_caret_epoch = Instant::now();
+                            self.input_caret_last_on = true;
                             self.dirty = true;
                             return;
                         }
@@ -6980,6 +7120,7 @@ impl ViewerApp {
                             || self.show_oss_notices
                             || self.show_image_info
                             || self.show_shortcuts
+                            || self.show_assoc_guide
                             || self.show_app_menu
                             || self.show_zoom_menu
                             || self.show_pano_menu
@@ -6992,6 +7133,7 @@ impl ViewerApp {
                             self.show_oss_notices = false;
                             self.show_image_info = false;
                             self.show_shortcuts = false;
+                            self.show_assoc_guide = false;
                             self.close_all_popups();
                         } else if self.doc_view_mode == DocViewMode::ReadingMode {
                             self.apply_doc_view_mode(DocViewMode::SinglePage);
@@ -7382,34 +7524,90 @@ impl ViewerApp {
             HitAction::ToggleSettingsLangDrop => {
                 self.settings_lang_open = !self.settings_lang_open;
             }
-            HitAction::ToggleImageAssoc => {
-                let target = !self.image_assoc_enabled;
-                match set_image_file_associations(target) {
+            HitAction::ToggleAssocCategory(cat) => {
+                use crate::dialogs::{set_category_file_associations, AssocCategory};
+                let cur = match cat {
+                    AssocCategory::Images => self.assoc_images,
+                    AssocCategory::Raw => self.assoc_raw,
+                    AssocCategory::Video => self.assoc_video,
+                    AssocCategory::Docs3d => self.assoc_docs_3d,
+                };
+                let target = !cur;
+                let cat_lbl = match (cat, self.lang.is_zh()) {
+                    (AssocCategory::Images, true) => "常规图片",
+                    (AssocCategory::Raw, true) => "相机 RAW",
+                    (AssocCategory::Video, true) => "视频媒体",
+                    (AssocCategory::Docs3d, true) => "文档/矢量/3D",
+                    (AssocCategory::Images, false) => "Images",
+                    (AssocCategory::Raw, false) => "Camera RAW",
+                    (AssocCategory::Video, false) => "Video",
+                    (AssocCategory::Docs3d, false) => "Docs/Vector/3D",
+                };
+                match set_category_file_associations(cat, target) {
                     Ok((cnt, opened_settings)) => {
-                        self.image_assoc_enabled = target;
+                        match cat {
+                            AssocCategory::Images => self.assoc_images = target,
+                            AssocCategory::Raw => self.assoc_raw = target,
+                            AssocCategory::Video => self.assoc_video = target,
+                            AssocCategory::Docs3d => self.assoc_docs_3d = target,
+                        }
+                        self.image_assoc_enabled =
+                            self.assoc_images || self.assoc_raw || self.assoc_video || self.assoc_docs_3d;
                         self.persist_prefs();
                         self.show_toast(if self.lang.is_zh() {
                             if target {
                                 if opened_settings {
-                                    format!("✓ 已注册 {cnt} 种格式（请在已打开的设置页点「设为默认值」一键接管 JPG/PNG）")
+                                    format!("✓ 已关联「{cat_lbl}」({cnt} 种，请在系统设置页点设为默认值)")
                                 } else {
-                                    format!("✓ 已将 {cnt} 种图像/RAW/矢量格式关联至玖九查看器")
+                                    format!("✓ 已关联「{cat_lbl}」({cnt} 种格式)")
                                 }
-                            } else if opened_settings {
-                                format!("✓ 已卸载 {cnt} 种关联并还原未锁定格式（请在系统设置恢复默认照片应用）")
                             } else {
-                                format!("✓ 已还原 {cnt} 种格式为系统默认打开方式")
+                                format!("✓ 已取消「{cat_lbl}」关联并还原系统默认")
                             }
                         } else if target {
-                            if opened_settings {
-                                format!("✓ Registered {cnt} formats — click 'Set default' in Settings for JPG/PNG")
-                            } else {
-                                format!("✓ Associated {cnt} image/RAW/vector formats with Jojiu Viewer")
-                            }
-                        } else if opened_settings {
-                            format!("✓ Cleared {cnt} associations — restore default photo app in Settings")
+                            format!("✓ Associated {cat_lbl} ({cnt} formats)")
                         } else {
-                            format!("✓ Restored {cnt} formats to original system defaults")
+                            format!("✓ Restored OS defaults for {cat_lbl}")
+                        });
+                    }
+                    Err(e) => self.show_toast(e),
+                }
+            }
+            HitAction::ToggleShowTopRam => {
+                self.show_top_ram = !self.show_top_ram;
+                self.persist_prefs();
+                self.dirty = true;
+            }
+            HitAction::ToggleShowTopSlideshow => {
+                self.show_top_slideshow = !self.show_top_slideshow;
+                self.persist_prefs();
+                self.dirty = true;
+            }
+            HitAction::ToggleImageAssoc => {
+                let all_on = self.assoc_images && self.assoc_raw && self.assoc_video && self.assoc_docs_3d;
+                let target = !all_on;
+                match set_image_file_associations(target) {
+                    Ok((cnt, opened_settings)) => {
+                        self.image_assoc_enabled = target;
+                        self.assoc_images = target;
+                        self.assoc_raw = target;
+                        self.assoc_video = target;
+                        self.assoc_docs_3d = target;
+                        self.persist_prefs();
+                        self.show_toast(if self.lang.is_zh() {
+                            if target {
+                                if opened_settings {
+                                    format!("✓ 已全局关联 {cnt} 种格式（请在已打开的设置页点「设为默认值」）")
+                                } else {
+                                    format!("✓ 已全局关联 {cnt} 种格式")
+                                }
+                            } else {
+                                format!("✓ 已取消全部关联并还原 {cnt} 种系统默认")
+                            }
+                        } else if target {
+                            format!("✓ Associated all {cnt} formats")
+                        } else {
+                            format!("✓ Restored OS defaults for all {cnt} formats")
                         });
                     }
                     Err(e) => {
@@ -7499,24 +7697,28 @@ impl ViewerApp {
                 if self.video.player.is_some() {
                     self.video.set_transform((self.rot90 as u16) * 90, self.flip_h, self.flip_v);
                 }
+                self.sync_nav_thumb();
             }
             HitAction::RotateCw => {
                 self.rot90 = (self.rot90 + 1) % 4;
                 if self.video.player.is_some() {
                     self.video.set_transform((self.rot90 as u16) * 90, self.flip_h, self.flip_v);
                 }
+                self.sync_nav_thumb();
             }
             HitAction::FlipH => {
                 self.flip_h = !self.flip_h;
                 if self.video.player.is_some() {
                     self.video.set_transform((self.rot90 as u16) * 90, self.flip_h, self.flip_v);
                 }
+                self.sync_nav_thumb();
             }
             HitAction::FlipV => {
                 self.flip_v = !self.flip_v;
                 if self.video.player.is_some() {
                     self.video.set_transform((self.rot90 as u16) * 90, self.flip_h, self.flip_v);
                 }
+                self.sync_nav_thumb();
             }
             HitAction::SetCanvasBg(preset) => {
                 self.canvas_bg = preset;
@@ -7572,6 +7774,8 @@ impl ViewerApp {
                 self.zoom_input_active = false;
                 self.slideshow_input_active = true;
                 self.slideshow_input_fresh = true;
+                self.input_caret_epoch = Instant::now();
+                self.input_caret_last_on = true;
                 let s = self.slideshow_interval_sec.clamp(0.0, 10.0);
                 self.slideshow_input_text = if (s - s.round()).abs() < 0.05 {
                     format!("{}", s.round() as u32)
@@ -7632,6 +7836,13 @@ impl ViewerApp {
                 self.show_about = false;
                 self.show_oss_notices = false;
             }
+            HitAction::OpenAssocGuide => {
+                self.show_assoc_guide = true;
+                self.show_shortcuts = false;
+                self.show_image_info = false;
+                self.show_about = false;
+                self.show_oss_notices = false;
+            }
             HitAction::OpenShortcuts => {
                 self.close_all_popups();
                 self.show_shortcuts = true;
@@ -7679,11 +7890,13 @@ impl ViewerApp {
             }
             HitAction::ToggleClipShadow => {
                 self.clip_shadow_pinned = !self.clip_shadow_pinned;
+                self.sync_nav_thumb();
                 self.persist_prefs();
             }
             HitAction::NoOp => {}
             HitAction::ToggleClipHighlight => {
                 self.clip_highlight_pinned = !self.clip_highlight_pinned;
+                self.sync_nav_thumb();
                 self.persist_prefs();
             }
             HitAction::Context(act) => {
@@ -7715,6 +7928,7 @@ impl ViewerApp {
                         if self.video.player.is_some() {
                             self.video.set_transform((self.rot90 as u16) * 90, self.flip_h, self.flip_v);
                         }
+                        self.sync_nav_thumb();
                     }
                     ContextAction::OpenImageInfo => self.execute_action(HitAction::OpenImageInfo),
                     ContextAction::RemoveEntry(idx) => self.remove_entry(idx),
@@ -7914,6 +8128,7 @@ impl ViewerApp {
                     FalseColorMode::Zebra95 => 4,
                 };
                 self.video.set_false_color_mode(fc_u32);
+                self.sync_nav_thumb();
             }
             HitAction::ToggleFalseColorMenu => {
                 let next = !self.show_fc_menu;
@@ -7931,29 +8146,58 @@ impl ViewerApp {
                     FalseColorMode::Zebra95 => 4,
                 };
                 self.video.set_false_color_mode(fc_u32);
+                self.sync_nav_thumb();
                 self.persist_prefs();
             }
             HitAction::ClearCache => {
+                // Free background caches & off-screen resources WITHOUT evicting the currently
+                // visible filmstrip thumbnails or active image tiles, and suppress immediate neighbor
+                // re-prefetch until the user switches files (preventing an immediate reload RAM spike!).
+                self.prefetch_suppressed_after_trim = true;
                 self.engine.trim_memory();
                 self.clear_slide_cache();
-                if let Ok(mut g) = self.stream_tile_state.0.lock() {
-                    g.demand = None;
-                    g.active_cancel.store(true, Ordering::Release);
-                    g.cached.clear();
+                if !self.is_doc_virtual_scroll() {
+                    self.pending_gpu_ops.push(GpuUploadOp::ClearDocPages);
                 }
-                self.gpu_tile_lru.clear();
-                self.gpu_tile_set.clear();
-                self.inflight_tiles.clear();
-                self.pending_gpu_ops.push(GpuUploadOp::ClearTileCache);
+                // Keep EXACTLY the visible filmstrip range (`first..vis_end`) matching `enqueue_visible_thumbs`
+                // so zero visible cards blink and zero off-screen lookahead cards re-decode from disk!
+                let mut keep_set: HashSet<usize> = HashSet::new();
+                if let Some(cur) = self.selected_entry {
+                    keep_set.insert(cur);
+                }
+                if self.is_filmstrip_visible() && !self.filtered_indices.is_empty() {
+                    let (_, _, card_step) = self.filmstrip_card_metrics();
+                    let first = (self.filmstrip_scroll_x / card_step).floor().max(0.0) as usize;
+                    let visible_count = ((self.win_w / card_step).ceil() as usize + 2).min(28);
+                    let vis_end = (first + visible_count).min(self.filtered_indices.len());
+                    for &eidx in &self.filtered_indices[first..vis_end] {
+                        keep_set.insert(eidx);
+                    }
+                }
+                if let Ok(mut q) = self.thumb_queue.0.lock() {
+                    q.retain(|(idx, _)| keep_set.contains(idx));
+                }
+                if let Ok(mut vq) = self.video_thumb_queue.0.lock() {
+                    vq.retain(|(idx, _)| keep_set.contains(idx));
+                }
+                self.inflight_thumbs.retain(|idx| keep_set.contains(idx));
+                let mut retained = VecDeque::new();
                 for idx in self.loaded_thumbs.drain(..) {
-                    self.pending_gpu_ops
-                        .push(GpuUploadOp::EvictThumb(THUMB_ID_STRIP_BASE + idx as u64));
+                    if keep_set.contains(&idx) {
+                        retained.push_back(idx);
+                    } else {
+                        self.loaded_thumb_set.remove(&idx);
+                        self.thumb_dims.remove(&idx);
+                        self.pending_gpu_ops
+                            .push(GpuUploadOp::EvictThumb(THUMB_ID_STRIP_BASE + idx as u64));
+                    }
                 }
-                self.loaded_thumb_set.clear();
-                self.thumb_dims.clear();
-                self.inflight_thumbs.clear();
+                self.loaded_thumbs = retained;
+                self.thumb_rgba_cache.retain(|idx, _| keep_set.contains(idx));
+                self.thumb_3d_spin.retain(|idx, _| keep_set.contains(idx));
                 jojiu_codec::tiff_stream::clear_giant_tiff_cache();
-                trim_process_working_set();
+                // Trim OS working set AFTER GPU ops (`ClearPrefetch`/`EvictThumb`/`ClearDocPages`) execute!
+                self.pending_gpu_ops.push(GpuUploadOp::TrimWorkingSet);
                 self.show_toast(if self.lang.is_zh() { "✓ 缓存与工作集内存已清理" } else { "✓ Cache & memory trimmed" });
             }
             HitAction::SetFilter(cat) => {
@@ -8054,6 +8298,7 @@ impl ViewerApp {
                 DialogAction::Close => {
                     self.show_image_info = false;
                     self.show_shortcuts = false;
+                    self.show_assoc_guide = false;
                 }
                 DialogAction::CopyImageInfo => {
                     let txt = format_image_info_plain_text(
@@ -8653,12 +8898,19 @@ impl ViewerApp {
             self.zoom_pill_rect = Some(zoom_r);
             if self.zoom_input_active {
                 cmds.push(UiDrawCmd::FillRect { rect: zoom_r, color: pal.bg_panel, radius: 13.0 });
-                cmds.push(UiDrawCmd::StrokeRect { rect: zoom_r, color: pal.accent, radius: 13.0, stroke_width: 1.4 });
-                let edit_display = if self.zoom_input_fresh {
-                    format!("[{}]%", self.zoom_input_text)
-                } else {
-                    format!("{}|%", self.zoom_input_text)
-                };
+                cmds.push(UiDrawCmd::StrokeRect { rect: zoom_r, color: pal.accent, radius: 13.0, stroke_width: 1.5 });
+                let edit_display = format!("{}%", self.zoom_input_text);
+                let char_w = 6.6_f32;
+                let text_w = (edit_display.len() as f32 * char_w).min(zoom_r.w - 10.0);
+                let digits_w = (self.zoom_input_text.len() as f32 * char_w).min(zoom_r.w - 16.0);
+                let text_left = zoom_r.x + (zoom_r.w - text_w) * 0.5;
+                if self.zoom_input_fresh && digits_w > 1.0 {
+                    cmds.push(UiDrawCmd::FillRect {
+                        rect: RectF::new(text_left - 1.5, zoom_r.y + 4.5, digits_w + 3.0, zoom_r.h - 9.0),
+                        color: pal.accent_soft,
+                        radius: 3.0,
+                    });
+                }
                 cmds.push(UiDrawCmd::Text {
                     rect: zoom_r,
                     text: edit_display,
@@ -8667,6 +8919,18 @@ impl ViewerApp {
                     bold: true,
                     align: TextAlign::Center,
                 });
+                let caret_on = (self.input_caret_epoch.elapsed().as_millis() / 530) % 2 == 0;
+                if caret_on {
+                    let cx = (text_left + digits_w + 1.0).clamp(zoom_r.x + 6.0, zoom_r.right() - 8.0);
+                    cmds.push(UiDrawCmd::Line {
+                        x0: cx,
+                        y0: zoom_r.y + 5.5,
+                        x1: cx,
+                        y1: zoom_r.bottom() - 5.5,
+                        color: pal.accent,
+                        stroke_width: 1.6,
+                    });
+                }
                 self.hit_regions.push((zoom_r, HitAction::NoOp));
                 tx += 70.0 + space::TIGHT;
             }
@@ -8825,7 +9089,7 @@ impl ViewerApp {
 
             // 3b. Slideshow Playback + Editable Duration Box (0–10s, supports typing + mouse wheel!)
             let slide_cap_w = 104.0;
-            if rx - slide_cap_w > cap2.right() + 12.0 {
+            if self.show_top_slideshow && rx - slide_cap_w > cap2.right() + 12.0 {
                 rx -= slide_cap_w;
                 let slide_cap = RectF::new(rx, btn_y - 1.0, slide_cap_w, 28.0);
                 cmds.push(UiDrawCmd::FillRect {
@@ -8884,15 +9148,11 @@ impl ViewerApp {
                         rect: slide_sec_r,
                         color: pal.accent,
                         radius: 12.0,
-                        stroke_width: 1.2,
+                        stroke_width: 1.4,
                     });
                 }
                 let sec_txt = if self.slideshow_input_active {
-                    if self.slideshow_input_fresh {
-                        format!("[{}]s", self.slideshow_input_text)
-                    } else {
-                        format!("{}|s", self.slideshow_input_text)
-                    }
+                    format!("{}s", self.slideshow_input_text)
                 } else {
                     let s = self.slideshow_interval_sec.clamp(0.0, 10.0);
                     if (s - s.round()).abs() < 0.05 {
@@ -8901,18 +9161,48 @@ impl ViewerApp {
                         format!("{s:.1}s")
                     }
                 };
-                cmds.push(UiDrawCmd::Text {
-                    rect: slide_sec_r,
-                    text: sec_txt,
-                    font_size: 10.2,
-                    color: if self.slideshow_input_active {
-                        pal.text_primary
-                    } else {
-                        slide_col
-                    },
-                    bold: true,
-                    align: TextAlign::Center,
-                });
+                if self.slideshow_input_active {
+                    let char_w = 5.8_f32;
+                    let total_w = (sec_txt.len() as f32 * char_w).min(slide_sec_r.w - 8.0);
+                    let digits_w = (self.slideshow_input_text.len() as f32 * char_w).min(slide_sec_r.w - 14.0);
+                    let text_left = slide_sec_r.x + (slide_sec_r.w - total_w) * 0.5;
+                    if self.slideshow_input_fresh && digits_w > 1.0 {
+                        cmds.push(UiDrawCmd::FillRect {
+                            rect: RectF::new(text_left - 1.5, slide_sec_r.y + 4.0, digits_w + 3.0, slide_sec_r.h - 8.0),
+                            color: pal.accent_soft,
+                            radius: 3.0,
+                        });
+                    }
+                    cmds.push(UiDrawCmd::Text {
+                        rect: slide_sec_r,
+                        text: sec_txt,
+                        font_size: 10.2,
+                        color: pal.text_primary,
+                        bold: true,
+                        align: TextAlign::Center,
+                    });
+                    let caret_on = (self.input_caret_epoch.elapsed().as_millis() / 530) % 2 == 0;
+                    if caret_on {
+                        let cx = (text_left + digits_w + 1.0).clamp(slide_sec_r.x + 5.0, slide_sec_r.right() - 6.0);
+                        cmds.push(UiDrawCmd::Line {
+                            x0: cx,
+                            y0: slide_sec_r.y + 4.5,
+                            x1: cx,
+                            y1: slide_sec_r.bottom() - 4.5,
+                            color: pal.accent,
+                            stroke_width: 1.5,
+                        });
+                    }
+                } else {
+                    cmds.push(UiDrawCmd::Text {
+                        rect: slide_sec_r,
+                        text: sec_txt,
+                        font_size: 10.2,
+                        color: slide_col,
+                        bold: true,
+                        align: TextAlign::Center,
+                    });
+                }
                 self.hit_regions.push((slide_play_r, HitAction::ToggleSlideshow));
                 self.hit_regions.push((slide_sec_r, HitAction::FocusSlideshowInput));
                 rx -= space::ITEM_SM;
@@ -8920,7 +9210,7 @@ impl ViewerApp {
 
             // 4. Right-aligned Top-Bar Live RAM + One-Click Trim Cache Capsule (moved cleanly out of Inspector!)
             let ram_pill_w = 132.0;
-            if rx - ram_pill_w > cap2.right() + 12.0 {
+            if self.show_top_ram && rx - ram_pill_w > cap2.right() + 12.0 {
                 rx -= ram_pill_w;
                 let ram_cap = RectF::new(rx, btn_y - 1.0, ram_pill_w, 28.0);
                 cmds.push(UiDrawCmd::FillRect { rect: ram_cap, color: pal.bg_card, radius: 14.0 });
@@ -9758,17 +10048,12 @@ impl ViewerApp {
                 radius: 1.25,
             });
 
-            // Compact 17px tall filter pills (reclaims maximum vertical height for thumbnail previews!)
+            // Compact 17px tall filter pills (mutually exclusive: 图片 + RAW + 视频 + 文档/3D == 全部!)
             let total_all = self.entries.len();
-            let total_img = self.entries.iter().filter(|e| e.category == MediaCategory::Image).count();
+            let total_img = self.entries.iter().filter(|e| e.category == MediaCategory::Image && !e.is_doc_or_3d()).count();
             let total_raw = self.entries.iter().filter(|e| e.category == MediaCategory::Raw).count();
             let total_vid = self.entries.iter().filter(|e| e.category == MediaCategory::Video).count();
-            let total_doc = self.entries.iter().filter(|e| {
-                matches!(
-                    e.ext_upper.as_str(),
-                    "PDF" | "AI" | "PPTX" | "CBZ" | "CDR" | "EPS" | "PS" | "DWG" | "DXF" | "MD" | "MARKDOWN" | "OBJ" | "STL" | "GLB" | "GLTF" | "PLY" | "3MF"
-                )
-            }).count();
+            let total_doc = self.entries.iter().filter(|e| e.is_doc_or_3d()).count();
             let filters = [
                 (FilterCat::All, format!("{} {}", self.lang.t("filter_all"), total_all), 50.0),
                 (FilterCat::Photo, format!("{} {}", self.lang.t("filter_photo"), total_img), 50.0),
@@ -10280,6 +10565,12 @@ impl ViewerApp {
             } else if self.show_shortcuts {
                 let mut dhits = Vec::new();
                 emit_shortcuts_modal(self.win_w, self.win_h, false, pal, self.lang, &mut cmds, &mut dhits);
+                for (r, a) in dhits {
+                    self.hit_regions.push((r, HitAction::Dialog(a)));
+                }
+            } else if self.show_assoc_guide {
+                let mut dhits = Vec::new();
+                emit_assoc_guide_modal(self.win_w, self.win_h, false, pal, self.lang, &mut cmds, &mut dhits);
                 for (r, a) in dhits {
                     self.hit_regions.push((r, HitAction::Dialog(a)));
                 }
@@ -10818,7 +11109,7 @@ impl ViewerApp {
         }
         ry += lang_drop_r.h + space::SECTION;
 
-        // 2. Dedicated System File Association Card (16 + 4 + [10 + 16 + 6 + 30 + 10 = 72] = 92px)
+        // 2. Category System File Association Card (6 UI boxes in clean 3×2 grid: Global + Note + 4 Categories!)
         cmds.push(UiDrawCmd::Text {
             rect: RectF::new(right_x, ry, right_w, 16.0),
             text: self.lang.t("assoc_section").into(),
@@ -10828,60 +11119,137 @@ impl ViewerApp {
             align: TextAlign::Left,
         });
         ry += 16.0 + space::TIGHT;
-        let assoc_card = RectF::new(right_x, ry, right_w, space::CARD_PAD * 2.0 + 16.0 + space::ITEM_SM + 30.0);
+        let all_assoc = self.assoc_images && self.assoc_raw && self.assoc_video && self.assoc_docs_3d;
+        let any_assoc = self.assoc_images || self.assoc_raw || self.assoc_video || self.assoc_docs_3d;
+        let assoc_card = RectF::new(right_x, ry, right_w, space::CARD_PAD * 2.0 + 76.0);
         cmds.push(UiDrawCmd::FillRect { rect: assoc_card, color: sa(pal.bg_card), radius: 8.0 });
         cmds.push(UiDrawCmd::StrokeRect {
             rect: assoc_card,
-            color: sa(if self.image_assoc_enabled { pal.badge_green } else { pal.border_subtle }),
+            color: sa(if any_assoc { pal.badge_green } else { pal.border_subtle }),
             radius: 8.0,
             stroke_width: 1.0,
         });
-        cmds.push(UiDrawCmd::Text {
-            rect: RectF::new(assoc_card.x + space::CARD_PAD, assoc_card.y + space::CARD_PAD, assoc_card.w - space::CARD_PAD * 2.0, 16.0),
-            text: "RAW / DNG / NEF / ARW / JPG / PNG / PSD / HEIC (27+)".into(),
-            font_size: 10.0,
-            color: sa(pal.text_muted),
-            bold: false,
-            align: TextAlign::Left,
-        });
-        let assoc_btn = RectF::new(
-            assoc_card.x + space::CARD_PAD,
-            assoc_card.y + space::CARD_PAD + 16.0 + space::ITEM_SM,
-            assoc_card.w - space::CARD_PAD * 2.0,
-            30.0,
-        );
-        cmds.push(UiDrawCmd::FillRect {
-            rect: assoc_btn,
-            color: sa(if self.image_assoc_enabled {
-                ColorF::from_u8(36, 118, 68, 210)
-            } else if assoc_btn.contains(m_x, m_y) {
-                pal.bg_card_hover
+        {
+            use crate::dialogs::AssocCategory;
+            let zh = self.lang.is_zh();
+            let gap = 5.0;
+            let cell_w = ((assoc_card.w - space::CARD_PAD * 2.0 - gap) * 0.5).max(80.0);
+            let cell_h = 22.0;
+            let row_step = cell_h + 5.0;
+
+            // Box 1 (Row 0, Col 0): Global Master Switch (`全局关联`)
+            let r_all = RectF::new(assoc_card.x + space::CARD_PAD, assoc_card.y + space::CARD_PAD, cell_w, cell_h);
+            cmds.push(UiDrawCmd::FillRect {
+                rect: r_all,
+                color: sa(if all_assoc {
+                    pal.accent
+                } else if r_all.contains(m_x, m_y) {
+                    pal.bg_card_hover
+                } else {
+                    pal.bg_capsule
+                }),
+                radius: 6.0,
+            });
+            cmds.push(UiDrawCmd::StrokeRect {
+                rect: r_all,
+                color: sa(if all_assoc { pal.accent } else { pal.border_strong }),
+                radius: 6.0,
+                stroke_width: 0.9,
+            });
+            cmds.push(UiDrawCmd::Text {
+                rect: RectF::new(r_all.x + 8.0, r_all.y, (r_all.w - 42.0).max(40.0), r_all.h),
+                text: (if zh { "全局关联" } else { "All Formats" }).into(),
+                font_size: 10.6,
+                color: sa(if all_assoc { ColorF::rgba(1.0, 1.0, 1.0, 1.0) } else { pal.text_primary }),
+                bold: true,
+                align: TextAlign::Left,
+            });
+            draw_pill(cmds, r_all, all_assoc);
+            if interactive {
+                self.hit_regions.push((r_all, HitAction::ToggleImageAssoc));
+            }
+
+            // Box 2 (Row 0, Col 1): Clickable Format Association Guide button (`ⓘ 关联与格式说明`)
+            let r_note = RectF::new(r_all.right() + gap, r_all.y, cell_w, cell_h);
+            let note_hov = r_note.contains(m_x, m_y);
+            let guide_blue = if pal.bg_panel.r < 0.5 {
+                ColorF::from_u8(122, 190, 255, 255)
             } else {
-                pal.bg_capsule
-            }),
-            radius: 6.0,
-        });
-        cmds.push(UiDrawCmd::StrokeRect {
-            rect: assoc_btn,
-            color: sa(if self.image_assoc_enabled { pal.badge_green } else { pal.border_strong }),
-            radius: 6.0,
-            stroke_width: 1.0,
-        });
-        cmds.push(UiDrawCmd::Text {
-            rect: RectF::new(assoc_btn.x + space::ITEM, assoc_btn.y, (assoc_btn.w - 48.0).max(80.0), assoc_btn.h),
-            text: self.lang.t("assoc_btn").into(),
-            font_size: 11.2,
-            color: sa(if self.image_assoc_enabled { ColorF::rgba(1.0, 1.0, 1.0, 1.0) } else { pal.text_primary }),
-            bold: self.image_assoc_enabled,
-            align: TextAlign::Left,
-        });
-        draw_pill(cmds, assoc_btn, self.image_assoc_enabled);
-        if interactive {
-            self.hit_regions.push((assoc_btn, HitAction::ToggleImageAssoc));
+                pal.accent
+            };
+            cmds.push(UiDrawCmd::FillRect {
+                rect: r_note,
+                color: sa(if note_hov { pal.bg_card_hover } else { pal.bg_capsule }),
+                radius: 6.0,
+            });
+            cmds.push(UiDrawCmd::StrokeRect {
+                rect: r_note,
+                color: sa(if note_hov { guide_blue } else { pal.border_strong }),
+                radius: 6.0,
+                stroke_width: 0.9,
+            });
+            cmds.push(UiDrawCmd::Text {
+                rect: RectF::new(r_note.x + 4.0, r_note.y, (r_note.w - 8.0).max(40.0), r_note.h),
+                text: (if zh { "ⓘ 关联与格式说明" } else { "ⓘ Format Guide" }).into(),
+                font_size: 10.2,
+                color: sa(if note_hov { ColorF::rgba(1.0, 1.0, 1.0, 1.0) } else { guide_blue }),
+                bold: true,
+                align: TextAlign::Center,
+            });
+            if interactive {
+                self.hit_regions.push((r_note, HitAction::OpenAssocGuide));
+            }
+
+            // Boxes 3–6 (Rows 1–2): 4 Independent Category Toggles
+            let cats: [(&str, bool, AssocCategory); 4] = [
+                (if zh { "常规图片" } else { "Images" }, self.assoc_images, AssocCategory::Images),
+                (if zh { "相机 RAW" } else { "RAW" }, self.assoc_raw, AssocCategory::Raw),
+                (if zh { "视频媒体" } else { "Video" }, self.assoc_video, AssocCategory::Video),
+                (if zh { "文档/3D" } else { "Docs/3D" }, self.assoc_docs_3d, AssocCategory::Docs3d),
+            ];
+            for (ci, (lbl, on, cat)) in cats.into_iter().enumerate() {
+                let col = (ci % 2) as f32;
+                let row = (ci / 2 + 1) as f32;
+                let cr = RectF::new(
+                    assoc_card.x + space::CARD_PAD + col * (cell_w + gap),
+                    assoc_card.y + space::CARD_PAD + row * row_step,
+                    cell_w,
+                    cell_h,
+                );
+                cmds.push(UiDrawCmd::FillRect {
+                    rect: cr,
+                    color: sa(if on {
+                        ColorF::from_u8(36, 118, 68, 210)
+                    } else if cr.contains(m_x, m_y) {
+                        pal.bg_card_hover
+                    } else {
+                        pal.bg_capsule
+                    }),
+                    radius: 6.0,
+                });
+                cmds.push(UiDrawCmd::StrokeRect {
+                    rect: cr,
+                    color: sa(if on { pal.badge_green } else { pal.border_strong }),
+                    radius: 6.0,
+                    stroke_width: 0.9,
+                });
+                cmds.push(UiDrawCmd::Text {
+                    rect: RectF::new(cr.x + 8.0, cr.y, (cr.w - 42.0).max(40.0), cr.h),
+                    text: lbl.into(),
+                    font_size: 10.6,
+                    color: sa(if on { ColorF::rgba(1.0, 1.0, 1.0, 1.0) } else { pal.text_primary }),
+                    bold: on,
+                    align: TextAlign::Left,
+                });
+                draw_pill(cmds, cr, on);
+                if interactive {
+                    self.hit_regions.push((cr, HitAction::ToggleAssocCategory(cat)));
+                }
+            }
         }
         ry += assoc_card.h + space::SECTION;
 
-        // 3. Feature Toggles Card (`功能显示开/关`, incl. 3D Model Thumbnail Auto-Rotate, all pill switches!)
+        // 3. Feature Toggles Card (`功能显示开/关`, incl. RAM / Slideshow / 3D Auto-Rotate / Global Fade!)
         cmds.push(UiDrawCmd::Text {
             rect: RectF::new(right_x, ry, right_w, 16.0),
             text: if self.lang.is_zh() { "功能显示开/关" } else { "Feature Toggles" }.into(),
@@ -10891,16 +11259,26 @@ impl ViewerApp {
             align: TextAlign::Left,
         });
         ry += 16.0 + space::TIGHT;
-        let sec_card_h = (body.bottom() - ry).max(176.0);
+        let sec_card_h = (body.bottom() - ry).max(198.0);
         let sec_card = RectF::new(right_x, ry, right_w, sec_card_h);
         cmds.push(UiDrawCmd::FillRect { rect: sec_card, color: sa(pal.bg_card), radius: 8.0 });
         cmds.push(UiDrawCmd::StrokeRect { rect: sec_card, color: sa(pal.border_subtle), radius: 8.0, stroke_width: 1.0 });
-        let sec_items: [(&str, bool, HitAction); 7] = [
+        let sec_items: [(&str, bool, HitAction); 9] = [
             (self.lang.t("sec_scope"), self.insp_show_scope, HitAction::ToggleInspSection(0)),
             (self.lang.t("sec_fc"), self.insp_show_fc, HitAction::ToggleInspSection(1)),
             (self.lang.t("sec_cm"), self.insp_show_cm, HitAction::ToggleInspSection(2)),
             (self.lang.t("sec_params"), self.insp_show_params, HitAction::ToggleInspSection(3)),
             (self.lang.t("sec_footer"), self.insp_show_footer, HitAction::ToggleInspSection(4)),
+            (
+                if self.lang.is_zh() { "顶部栏显示内存占用 (RAM)" } else { "Top-Bar RAM Monitor" },
+                self.show_top_ram,
+                HitAction::ToggleShowTopRam,
+            ),
+            (
+                if self.lang.is_zh() { "顶部栏显示幻灯片控件" } else { "Top-Bar Slideshow Control" },
+                self.show_top_slideshow,
+                HitAction::ToggleShowTopSlideshow,
+            ),
             (
                 if self.lang.is_zh() { "3D 模型缩略图自转" } else { "3D Thumbnail Auto-Rotate" },
                 self.thumb_3d_auto_rotate,
@@ -10912,9 +11290,9 @@ impl ViewerApp {
                 HitAction::ToggleGlobalFade,
             ),
         ];
-        let sec_inner_h = (sec_card.h - space::CARD_PAD * 2.0).max(162.0);
-        let sec_row_gap = 3.0_f32;
-        let sec_row_h = ((sec_inner_h - sec_row_gap * 6.0) / 7.0).max(20.0);
+        let sec_inner_h = (sec_card.h - space::CARD_PAD * 2.0).max(182.0);
+        let sec_row_gap = 2.0_f32;
+        let sec_row_h = ((sec_inner_h - sec_row_gap * 8.0) / 9.0).max(18.0);
         for (idx, (lbl, on, act)) in sec_items.into_iter().enumerate() {
             let rr = RectF::new(
                 sec_card.x + space::CARD_PAD,
@@ -11457,10 +11835,17 @@ fn run_decode_job(
     let is_svg = matches!(ext.as_str(), "svg" | "svgz");
     let is_cad_vector = matches!(ext.as_str(), "dwg" | "dxf");
 
-    // ULTRA-FAST RAPID-SCRUB PATH (< 12 ms!):
-    // During held arrow keys or rapid clicking, emit crisp low-res preview immediately and skip heavy full decode!
-    // Automatic full-lossless restore triggers <= 45 ms after the user stops stepping!
-    if rapid_preview && !is_doc_multi {
+    // ULTRA-FAST PREVIEW PATH:
+    // - On HDD or low-RAM PCs: STRICTLY SINGLE-PASS on normal clicks (NEVER read the same file twice from HDD!);
+    //   only emit fast 1280px preview during rapid arrow-key scrubbing (`rapid_preview`).
+    // - On SSD + ample-RAM PCs: also emit 5-15ms embedded preview first when developing heavy RAW (`is_raw && raw_sensor_mode`).
+    let want_fast_stage = !is_doc_multi
+        && !is_svg
+        && !is_cad_vector
+        && !is_eps
+        && (rapid_preview
+            || (!force_full_res && !is_hdd && !ultra_low_ram && !low_ram_mode && is_raw && raw_sensor_mode));
+    if want_fast_stage {
         let fast_frame = if is_raw {
             jojiu_codec::io::MappedMedia::open_header(path, 2 * 1024 * 1024)
                 .ok()
@@ -11484,8 +11869,8 @@ fn run_decode_job(
                     icc_profile: None,
                     exif_orientation: 1,
                     metrics: jojiu_core::FrameMetrics {
-                        format_label: "高速连切预览".into(),
-                        backend_label: "Rapid Scrub Fast Path".into(),
+                        format_label: if rapid_preview { "高速连切预览".into() } else { "瞬切预览".into() },
+                        backend_label: "Fast Stage Preview".into(),
                         source_bits: 8,
                         ..Default::default()
                     },
@@ -11507,8 +11892,12 @@ fn run_decode_job(
                 tex_height: f.height,
                 file_bytes,
                 decode_ms: t0.elapsed().as_secs_f32() * 1000.0,
-                format_label: "高速连切预览 (停手自动无损精修)".into(),
-                backend_label: "Rapid Scrub".into(),
+                format_label: if rapid_preview {
+                    "高速连切预览 (停手自动无损精修)".into()
+                } else {
+                    "瞬切预览 (无损精修中)".into()
+                },
+                backend_label: "Fast Stage".into(),
                 source_bits: 8,
                 chroma_label: chroma_label.clone(),
                 color_space: ColorSpaceTag::Srgb,
@@ -11531,9 +11920,12 @@ fn run_decode_job(
                 color_tx: GpuColorTransform::Identity,
                 scope,
                 nav_rgba,
-                refining_label: None,
+                refining_label: if rapid_preview { None } else { Some("无损精修中...".into()) },
             });
-            return;
+            fire_wake(wake_ref);
+            if rapid_preview || gen_ref.load(Ordering::Acquire) != gen {
+                return;
+            }
         }
     }
 

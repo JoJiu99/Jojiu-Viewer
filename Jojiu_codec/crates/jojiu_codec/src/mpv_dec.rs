@@ -455,7 +455,7 @@ impl MpvPlayer {
         }
         if has_fc {
             let fc_body = match fc_mode {
-                1 => r#"//!HOOK OUTPUT
+                1 => r#"//!HOOK MAIN
 //!BIND HOOKED
 //!DESC Jojiu ARRI False Color
 vec4 hook() {
@@ -474,7 +474,7 @@ vec4 hook() {
     return vec4(fc, c.a);
 }
 "#,
-                2 => r#"//!HOOK OUTPUT
+                2 => r#"//!HOOK MAIN
 //!BIND HOOKED
 //!DESC Jojiu RED Exposure
 vec4 hook() {
@@ -493,7 +493,7 @@ vec4 hook() {
     return vec4(fc, c.a);
 }
 "#,
-                3 => r#"//!HOOK OUTPUT
+                3 => r#"//!HOOK MAIN
 //!BIND HOOKED
 //!DESC Jojiu Sony S-Log False Color
 vec4 hook() {
@@ -512,7 +512,7 @@ vec4 hook() {
     return vec4(fc, c.a);
 }
 "#,
-                _ => r#"//!HOOK OUTPUT
+                _ => r#"//!HOOK MAIN
 //!BIND HOOKED
 //!DESC Jojiu Zebra 95 IRE
 vec4 hook() {
@@ -534,7 +534,7 @@ vec4 hook() {
         let fv = if flip_v { 1 } else { 0 };
         let path = std::env::temp_dir().join(format!("jojiu_mpv_pipe_{fh}_{fv}_{fc_mode}.glsl"));
         std::fs::write(&path, src).ok()?;
-        Some(path.to_string_lossy().to_string())
+        Some(path.to_string_lossy().replace('\\', "/"))
     }
 
     pub fn open_embedded_hwnd(
@@ -801,9 +801,24 @@ vec4 hook() {
                             let playing = wake_bg.scope_playing.load(Ordering::Relaxed);
                             let kicked = wake_bg.scope_kick.load(Ordering::Relaxed);
                             let interval = if playing {
-                                Duration::from_millis(150) // ~6.7 Hz smooth scope with ZERO 4K GPU readback stutter!
+                                // Track actual video frame rate in real time (e.g. 24fps->41ms, 25fps->40ms, 30/60fps->33ms)!
+                                let mut vfps: c_double = 0.0;
+                                if let (Some(api_fps), Ok(k)) = (mpv_api(), CString::new("container-fps")) {
+                                    let _ = (api_fps.get_property)(
+                                        h_ptr.0,
+                                        k.as_ptr(),
+                                        MPV_FORMAT_DOUBLE,
+                                        &mut vfps as *mut c_double as *mut c_void,
+                                    );
+                                }
+                                let hz = if vfps.is_finite() && vfps >= 10.0 {
+                                    vfps.clamp(12.0, 30.0)
+                                } else {
+                                    24.0
+                                };
+                                Duration::from_secs_f64((1.0 / hz).clamp(0.033, 0.085))
                             } else {
-                                Duration::from_millis(180)
+                                Duration::from_millis(80)
                             };
                             if (playing || kicked) && last_scope.elapsed() >= interval {
                                 last_scope = std::time::Instant::now();
@@ -2511,7 +2526,7 @@ mod tests {
         let p_both = MpvPlayer::write_gpu_pipeline_shader(true, true, 1).expect("combo shader");
         let s_both = std::fs::read_to_string(&p_both).unwrap();
         assert!(s_both.contains("//!HOOK MAIN") && s_both.contains("1.0 - HOOKED_pos.y"));
-        assert!(s_both.contains("//!HOOK OUTPUT") && s_both.contains("Jojiu ARRI False Color"));
+        assert!(s_both.contains("Jojiu ARRI False Color"));
     }
 
     #[test]

@@ -222,17 +222,18 @@ impl HardwareProfile {
     /// Whether background `N+1` / `N-1` VRAM slide prefetching is safe without triggering pagefile thrashing.
     #[inline]
     pub fn allow_n1_prefetch(&self, is_hdd: bool) -> bool {
-        !self.ultra_low_ram && !(self.low_ram_mode && is_hdd) && !self.is_warp_or_sw
+        !self.ultra_low_ram && !self.low_ram_mode && !is_hdd && !self.is_warp_or_sw
     }
 
-    /// Bounded bidirectional GPU VRAM slide cache capacity (ZERO CPU pixel RAM!).
-    /// Enables < 0.5 ms instant switching across `N-1`, `N+1`, `N+2`, and recently viewed photos.
+    /// Bounded bidirectional GPU VRAM slide cache capacity (strictly capped on iGPU/low-RAM/HDD!).
     #[inline]
     pub fn slide_cache_slots(&self, is_hdd: bool) -> usize {
-        if self.ultra_low_ram || is_hdd {
-            1
+        if self.ultra_low_ram || is_hdd || self.is_warp_or_sw {
+            0
         } else if self.low_ram_mode {
-            2
+            1
+        } else if self.dedicated_vram_mb < 3500 || self.total_ram_mb < 10_000 {
+            3
         } else {
             5
         }

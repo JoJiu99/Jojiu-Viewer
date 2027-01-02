@@ -347,8 +347,15 @@ impl ScopeData {
         let bb = blur_field(&acc_b);
         let bl = blur_field(&acc_l);
 
-        let samples_per_col = ((h / step_y).max(1) as f32) * ((w / step_x).max(1) as f32 / WAVE_COLS as f32);
-        let norm_div = (samples_per_col * 0.016).max(0.85);
+        // Exact resolution-independent normalization: when `w < WAVE_COLS`, each column samples
+        // exactly `col_rows` vertical rows (so 128×72 video & 320×213 photo match 100% in density & glow!).
+        let col_rows = ((h + step_y - 1) / step_y).max(1) as f32;
+        let samples_per_col = if w < WAVE_COLS {
+            col_rows
+        } else {
+            col_rows * (((w + step_x - 1) / step_x).max(1) as f32 / WAVE_COLS as f32)
+        };
+        let norm_div = (samples_per_col * 0.024).max(0.22);
 
         // High-precision DaVinci Resolve / Tektronix broadcast phosphor trace response:
         // Preserves single-pixel fine detail filaments while rendering rich density gradients!
@@ -357,8 +364,8 @@ impl ScopeData {
             if x < 0.004 {
                 return 0.0;
             }
-            let soft = ((x - 0.004) / 0.018).clamp(0.0, 1.0);
-            let tone = ((1.0 + x * 14.0).ln() / (1.0 + 14.0_f32).ln()).powf(0.80);
+            let soft = ((x - 0.004) / 0.016).clamp(0.0, 1.0);
+            let tone = ((1.0 + x * 12.0).ln() / (1.0 + 12.0_f32).ln()).powf(0.76);
             (tone * soft).clamp(0.0, 1.0)
         };
 
@@ -371,6 +378,9 @@ impl ScopeData {
 
         for row in 0..WAVE_ROWS {
             let y_out = WAVE_ROWS - 1 - row;
+            // Subtle broadcast IRE graticule lines at 25%, 50%, 75%
+            let is_graticule = row == WAVE_ROWS / 4 || row == WAVE_ROWS / 2 || row == (WAVE_ROWS * 3) / 4;
+            let grat_add = if is_graticule { 14.0_f32 } else { 0.0_f32 };
             for col in 0..WAVE_COLS {
                 let c_idx = col * WAVE_ROWS + row;
                 let tr = map_phosphor(br[c_idx]);
@@ -379,9 +389,9 @@ impl ScopeData {
                 let tl = map_phosphor(bl[c_idx]);
 
                 let idx = (y_out * WAVE_COLS + col) * 4;
-                let bg_r = 10.0_f32;
-                let bg_g = 11.0_f32;
-                let bg_b = 14.0_f32;
+                let bg_r = 10.0_f32 + grat_add;
+                let bg_g = 11.0_f32 + grat_add;
+                let bg_b = 14.0_f32 + grat_add * 1.2;
 
                 // Additive broadcast RGB phosphor overlay (R+G=amber, G+B=cyan, R+G+B=crisp silver-white core)
                 let core = (tr.min(tg).min(tb)) * 42.0;
@@ -525,18 +535,18 @@ impl ScopeData {
 
                 match channel {
                     ScopeChannel::Rgb => {
+                        // Pure R / G / B channels ONLY — do NOT draw grayscale Luma inside RGB tab!
                         let cr = cov(hr);
                         let cg = cov(hg);
                         let cb = cov(hb);
-                        let cl = cov(hl);
-                        if cr > 0.0 || cg > 0.0 || cb > 0.0 || cl > 0.0 {
-                            let r_c = cr * 228.0 + cl * 32.0;
-                            let g_c = cg * 222.0 + cl * 32.0;
-                            let b_c = cb * 242.0 + cl * 32.0;
-                            let alpha = (cr.max(cg).max(cb).max(cl * 0.55) * 0.80 * v_grad).min(0.88);
-                            buf[o] = (base_r * (1.0 - alpha) + r_c.min(238.0) * alpha).min(255.0) as u8;
-                            buf[o + 1] = (base_g * (1.0 - alpha) + g_c.min(240.0) * alpha).min(255.0) as u8;
-                            buf[o + 2] = (base_b * (1.0 - alpha) + b_c.min(246.0) * alpha).min(255.0) as u8;
+                        if cr > 0.0 || cg > 0.0 || cb > 0.0 {
+                            let r_c = cr * 232.0;
+                            let g_c = cg * 226.0;
+                            let b_c = cb * 246.0;
+                            let alpha = (cr.max(cg).max(cb) * 0.80 * v_grad).min(0.88);
+                            buf[o] = (base_r * (1.0 - alpha) + r_c.min(242.0) * alpha).min(255.0) as u8;
+                            buf[o + 1] = (base_g * (1.0 - alpha) + g_c.min(242.0) * alpha).min(255.0) as u8;
+                            buf[o + 2] = (base_b * (1.0 - alpha) + b_c.min(248.0) * alpha).min(255.0) as u8;
                         }
                         let stroke_c = |h: f32| -> f32 {
                             if h < 1.2 { 0.0 } else { (1.0 - ((row - h).abs() / 1.35)).clamp(0.0, 1.0) }
@@ -544,12 +554,6 @@ impl ScopeData {
                         let sr = stroke_c(hr);
                         let sg = stroke_c(hg);
                         let sb = stroke_c(hb);
-                        let sl = stroke_c(hl) * 0.35;
-                        if sl > 0.0 {
-                            buf[o] = (buf[o] as f32 * (1.0 - sl) + 235.0 * sl) as u8;
-                            buf[o + 1] = (buf[o + 1] as f32 * (1.0 - sl) + 238.0 * sl) as u8;
-                            buf[o + 2] = (buf[o + 2] as f32 * (1.0 - sl) + 244.0 * sl) as u8;
-                        }
                         if sr > 0.0 {
                             buf[o] = (buf[o] as f32 * (1.0 - sr) + 255.0 * sr) as u8;
                             buf[o + 1] = (buf[o + 1] as f32 * (1.0 - sr * 0.45) + 96.0 * sr * 0.45) as u8;

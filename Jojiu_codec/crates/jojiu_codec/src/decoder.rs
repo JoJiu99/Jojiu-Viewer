@@ -382,14 +382,14 @@ impl DecoderBackend for Mesh3dBackend {
         req.format == MediaFormat::Cad3d
             && matches!(
                 req.ext_label.to_ascii_uppercase().as_str(),
-                "STL" | "OBJ" | "GLB" | "PLY" | "3MF"
+                "STL" | "OBJ" | "GLB" | "FBX" | "BLEND" | "PLY" | "3MF"
             )
     }
     fn priority(&self, _format: MediaFormat) -> i32 {
         5
     }
     fn decode(&self, req: &DecodeRequest<'_>) -> CodecResult<FrameImage> {
-        mesh3d_dec::decode_mesh3d(req.bytes, req.ext_label, req.target_edge(1024))
+        mesh3d_dec::decode_mesh3d_with_dir(req.bytes, req.ext_label, req.path.parent(), req.target_edge(1600))
     }
 }
 

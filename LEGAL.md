@@ -21,7 +21,7 @@
 - [二、纯只读安全边界与责任限制](#二纯只读安全边界与责任限制)
 - [三、第三方依赖、动态库、外部工具、字体与商标说明](#三第三方依赖动态库外部工具字体与商标说明)
 - [四、本地离线隐私与版权异议响应](#四本地离线隐私与版权异议响应)
-- [五、第三方开源与外部组件清单（共 29 项）](#五第三方开源与外部组件清单共-29-项)
+- [五、第三方开源与外部组件清单（共 30 项）](#五第三方开源与外部组件清单共-30-项)
 - [六、开源协议摘要与原文链接](#六开源协议摘要与原文链接)
 
 ---
@@ -37,7 +37,7 @@
 - 在任何情况下，作者及贡献者均不对因使用或无法使用本软件引发的任何直接、间接、附带、特殊或后果性损失（包括但不限于数据丢失、商业印刷或影视调色色差、业务中断或利润损失）承担赔偿责任。商业印刷或母版交付前，请务必做好原始备份并通过行业标准硬件校色流程复核。
 
 ### 三、第三方依赖、动态库、外部工具、字体与商标说明
-- **完整组件披露**：第五节与软件内置「开源软件声明」弹窗完整列出了全部 **29 项** 编译依赖、动态库、图标与可选外部工具。
+- **完整组件披露**：第五节与软件内置「开源软件声明」弹窗完整列出了全部 **30 项** 编译依赖、动态库、图标与可选外部工具。
 - **不打包第三方字体**：界面文字全部调用宿主系统原生文本服务（Windows DirectWrite / macOS CoreText）；SVG 与 PPTX 渲染按需读取本机已安装的系统字体，本仓库不包含、不分发任何第三方 `.ttf` / `.otf` 字体文件。
 - **动态库与外部命令行隔离**：
   - `LibRaw`（`libraw.dll` / `libraw.dylib`，LGPL-2.1-only / CDDL-1.0）与 `libmpv`（`libmpv-2.dll` / `libmpv.2.dylib`，LGPL-2.1-or-later）均在运行时通过受限安全路径（`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`）按 C ABI 动态加载，未静态链接至主程序；用户可依据 LGPL-2.1 第 6 条自由替换为 ABI 兼容版本。若分发包附带预编译动态库，请同步注明其上游源码获取地址。
@@ -49,7 +49,7 @@
 - **自愿捐赠与赞赏说明**：软件内及项目页面提供的赞赏二维码纯属用户对作者开发工作的自愿无偿支持，不构成软件销售合同、商业授权或付费技术支持承诺；是否捐赠不影响软件的全部免费使用。
 - **内容合规与侵权异议处理**：用户须自行确保所浏览素材符合所在国家或地区的法律法规与著作权要求。若任何权利人认为本仓库存在涉嫌侵权的内容，请通过项目 GitHub Issue 附权属证明与具体定位联系维护者，核实后将第一时间修改或移除。
 
-### 五、第三方开源与外部组件清单（共 29 项）
+### 五、第三方开源与外部组件清单（共 30 项）
 
 已与工作区 `Cargo.toml`、`Cargo.lock` 及内置 `Jojiu_UI/src/about_oss.rs` 同步核验：
 
@@ -84,6 +84,7 @@
 | 27 | `FFmpeg / FFprobe / FFplay` | External CLI | 可选外部子进程 | LGPL-2.1-or-later | 用户本机已安装时用于扩展视频元数据探测、QTVR 柱面拼图、VVC HEIF 或回退抽帧 | [官网](https://ffmpeg.org/) · [LGPL-2.1](https://opensource.org/license/lgpl-2-1) |
 | 28 | `LibreDWG` (`dwg2SVG`) | External CLI | 可选外部子进程 | GPL-3.0-or-later | 用户本机或同目录提供时可选将 `.dwg` 转为 SVG，未链接未分发 | [GNU](https://www.gnu.org/software/libredwg/) · [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html) |
 | 29 | `Google Material Icons` | 24×24 SVG 路径 | 矢量路径内置 | Apache-2.0 | 软件界面矢量图标，经系统原生路径绘制，不含字体文件 | [Google Icons](https://fonts.google.com/icons) · [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
+| 30 | `ruzstd` | 0.7 | 编译依赖 | MIT | 纯 Rust 多帧 Seekable Zstandard 流式解压，用于离线解析 Blender 3.0–5.0 Zstd `.blend` 原生 3D 网格、打包贴图与缩略图 | [GitHub](https://github.com/KillingSpark/zstd-rs) · [MIT](https://opensource.org/license/mit) |
 
 ### 六、开源协议摘要与原文链接
 - **GNU GPL v3.0-or-later**（主程序协议）：https://www.gnu.org/licenses/gpl-3.0.html  
@@ -113,7 +114,7 @@
 - [2. Read-Only Safety Boundary & Limitation of Liability](#2-read-only-safety-boundary--limitation-of-liability)
 - [3. Third-Party Libraries, External Tools, System Fonts & Trademarks](#3-third-party-libraries-external-tools-system-fonts--trademarks)
 - [4. Offline Privacy & IP Takedown](#4-offline-privacy--ip-takedown)
-- [5. Third-Party Open-Source & External Components (29 Items)](#5-third-party-open-source--external-components-29-items)
+- [5. Third-Party Open-Source & External Components (30 Items)](#5-third-party-open-source--external-components-30-items)
 - [6. License Summaries & Official Texts](#6-license-summaries--official-texts)
 
 ---
@@ -129,7 +130,7 @@
 - In no event shall the authors or contributors be liable for any direct, indirect, incidental, special, or consequential damages (including data loss, color discrepancy in commercial print or mastering, business interruption, or lost profits) arising from the use or inability to use this software. Always maintain backups and verify critical production work on hardware-calibrated mastering pipelines.
 
 ### 3. Third-Party Libraries, External Tools, System Fonts & Trademarks
-- **Full Attribution**: Section 5 and the in-app **Open-Source Software Notices** dialog disclose all **29** compiled crates, dynamically loaded libraries, icon assets, and optional CLI tools.
+- **Full Attribution**: Section 5 and the in-app **Open-Source Software Notices** dialog disclose all **30** compiled crates, dynamically loaded libraries, icon assets, and optional CLI tools.
 - **No Bundled Font Files**: UI text uses host OS typography services exclusively (Windows DirectWrite / macOS CoreText). SVG and PPTX rendering reads pre-installed host system fonts on demand; zero third-party `.ttf` or `.otf` font files are bundled or redistributed.
 - **Dynamic Library & External CLI Isolation**:
   - `LibRaw` (`libraw.dll` / `libraw.dylib`, LGPL-2.1-only / CDDL-1.0) and `libmpv` (`libmpv-2.dll` / `libmpv.2.dylib`, LGPL-2.1-or-later) are loaded dynamically at runtime via hardened DLL search paths (`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`) through their C ABI and are never statically linked. Users may freely replace them with ABI-compatible builds per LGPL-2.1 Section 6. Any release archive bundling prebuilt binaries of these libraries should include links to their corresponding upstream source code.
@@ -141,7 +142,7 @@
 - **Voluntary Donations**: Any donation QR codes or sponsorship links in the app or repository represent strictly voluntary support and do not establish a commercial contract, paid license, or support SLA. All features remain completely free regardless of donation.
 - **User Content Compliance & IP Takedown**: Users are solely responsible for ensuring that viewed media files comply with applicable copyright law. Any rightsholder with an intellectual-property concern may open a GitHub Issue with proof of ownership and file location for prompt review and removal.
 
-### 5. Third-Party Open-Source & External Components (29 Items)
+### 5. Third-Party Open-Source & External Components (30 Items)
 
 Audited against workspace `Cargo.toml`, `Cargo.lock`, and built-in `Jojiu_UI/src/about_oss.rs`:
 
@@ -176,6 +177,7 @@ Audited against workspace `Cargo.toml`, `Cargo.lock`, and built-in `Jojiu_UI/src
 | 27 | `FFmpeg / FFprobe / FFplay` | External CLI | Optional external subprocess | LGPL-2.1-or-later | Invoked only if already installed on host for extended video metadata, QTVR stitch, VVC HEIF or fallback | [Website](https://ffmpeg.org/) · [LGPL-2.1](https://opensource.org/license/lgpl-2-1) |
 | 28 | `LibreDWG` (`dwg2SVG`) | External CLI | Optional external subprocess | GPL-3.0-or-later | Optional `.dwg`→SVG external CLI converter; not linked or distributed | [GNU](https://www.gnu.org/software/libredwg/) · [GPL-3.0](https://www.gnu.org/licenses/gpl-3.0.html) |
 | 29 | `Google Material Icons` | 24×24 SVG paths | Built-in vector paths | Apache-2.0 | Royalty-free UI vector icons rendered via native OS paths (zero font files) | [Google Icons](https://fonts.google.com/icons) · [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
+| 30 | `ruzstd` | 0.7 | Compiled | MIT | Pure-Rust multi-frame Seekable Zstandard decompressor for Blender 3.0–5.0 Zstd `.blend` native 3D meshes, packed textures & thumbnails | [GitHub](https://github.com/KillingSpark/zstd-rs) · [MIT](https://opensource.org/license/mit) |
 
 ### 6. License Summaries & Official Texts
 - **GNU GPL v3.0-or-later** (Main project license): https://www.gnu.org/licenses/gpl-3.0.html  

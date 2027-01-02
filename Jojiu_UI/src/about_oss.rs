@@ -242,6 +242,16 @@ pub const OSS_COMPONENTS: &[OssComponent] = &[
         notice_en: "High-speed multi-core streaming LZW decompression with cooperative cancellation for gigapixel TIFF / BigTIFF ROI decoding. Licensed under MIT or Apache-2.0.",
     },
     OssComponent {
+        name: "ruzstd",
+        version: "0.7",
+        copyright: "Copyright © KillingSpark & ruzstd Contributors",
+        license: "MIT",
+        homepage_url: "https://github.com/KillingSpark/zstd-rs",
+        license_url: URL_MIT,
+        notice_zh: "纯 Rust 多帧 Seekable Zstandard 解压库，用于离线解压 Blender 3.0–5.0 Zstd 压缩 `.blend` 工程并原生解析 3D 网格、打包贴图与缩略图，遵循 MIT 许可。",
+        notice_en: "Pure-Rust multi-frame Seekable Zstandard decompressor used to decode Blender 3.0–5.0 Zstd `.blend` files with native 3D meshes, packed textures, and thumbnails. Licensed under MIT.",
+    },
+    OssComponent {
         name: "bytemuck",
         version: "1.18",
         copyright: "Copyright © Lokathor & bytemuck Contributors",
@@ -1130,7 +1140,7 @@ mod tests {
 
     #[test]
     fn embedded_oss_notices_include_verified_https_links_for_every_entry() {
-        assert_eq!(OSS_COMPONENTS.len(), 29);
+        assert_eq!(OSS_COMPONENTS.len(), 30);
         assert_eq!(LICENSE_TEXT_BLOCKS.len(), 9);
         for c in OSS_COMPONENTS {
             assert!(!c.name.is_empty());

@@ -787,6 +787,258 @@ pub fn emit_shortcuts_modal(
     hits.push((close_btn, DialogAction::Close));
 }
 
+/// Interactive System File Association Guide modal: explains ON/OFF restore & zero-footprint portable
+/// behavior, plus lists ALL four association categories with complete extension lists & descriptions!
+pub fn emit_assoc_guide_modal(
+    win_w: f32,
+    win_h: f32,
+    detached: bool,
+    pal: ViewerPalette,
+    lang: AppLang,
+    cmds: &mut Vec<UiDrawCmd>,
+    hits: &mut Vec<(RectF, DialogAction)>,
+) {
+    let zh = lang.is_zh();
+    if !detached {
+        cmds.push(UiDrawCmd::FillRect {
+            rect: RectF::new(0.0, 0.0, win_w, win_h),
+            color: pal.bg_modal_backdrop,
+            radius: 0.0,
+        });
+    }
+
+    let hdr_h = 44.0;
+    let footer_h = 52.0;
+    let (mx, my, mw, mh, rad) = if detached {
+        (0.0, 0.0, win_w, win_h, 0.0)
+    } else {
+        let mw = 680.0_f32.min(win_w - 40.0);
+        let mh = 560.0_f32.min(win_h - 36.0);
+        ((win_w - mw) * 0.5, (win_h - mh) * 0.5, mw, mh, 10.0)
+    };
+    let modal = RectF::new(mx, my, mw, mh);
+
+    cmds.push(UiDrawCmd::FillRect { rect: modal, color: pal.bg_panel, radius: rad });
+    cmds.push(UiDrawCmd::StrokeRect { rect: modal, color: pal.border_strong, radius: rad, stroke_width: 1.2 });
+
+    let x_btn = RectF::new(mx + mw - space::OUTER - 26.0, my + (hdr_h - 26.0) * 0.5, 26.0, 26.0);
+    cmds.push(UiDrawCmd::Text {
+        rect: RectF::new(mx + space::OUTER, my + (hdr_h - 26.0) * 0.5, (x_btn.x - mx - space::OUTER - space::SECTION).max(180.0), 26.0),
+        text: (if zh { "系统默认格式关联说明" } else { "System File Association Guide" }).into(),
+        font_size: 15.0,
+        color: pal.text_primary,
+        bold: true,
+        align: TextAlign::Left,
+    });
+    cmds.push(UiDrawCmd::FillRect { rect: x_btn, color: pal.bg_capsule, radius: 13.0 });
+    cmds.push(UiDrawCmd::Text {
+        rect: x_btn,
+        text: "×".into(),
+        font_size: 16.0,
+        color: pal.text_primary,
+        bold: true,
+        align: TextAlign::Center,
+    });
+    hits.push((x_btn, DialogAction::Close));
+
+    cmds.push(UiDrawCmd::Line {
+        x0: mx + space::OUTER,
+        y0: my + hdr_h,
+        x1: mx + mw - space::OUTER,
+        y1: my + hdr_h,
+        color: pal.border_subtle,
+        stroke_width: 1.0,
+    });
+
+    let cw = mw - space::OUTER * 2.0;
+    let cx = mx + space::OUTER;
+    let mut cy = my + hdr_h + 12.0;
+
+    // Top Mechanism Summary Card
+    let info_h = 84.0;
+    let info_card = RectF::new(cx, cy, cw, info_h);
+    cmds.push(UiDrawCmd::FillRect { rect: info_card, color: pal.bg_card, radius: 8.0 });
+    cmds.push(UiDrawCmd::StrokeRect { rect: info_card, color: pal.accent, radius: 8.0, stroke_width: 0.9 });
+    let tips: [&str; 4] = if zh {
+        [
+            "• 开启（开）：将对应大类或全部格式设为玖九查看器默认打开，并自动备份系统原有默认程序。",
+            "• 关闭（关）：立即移除玖九查看器接管记录，无损还原您系统先前默认的看图/视频/文档软件。",
+            "• 绿色便携版：支持完整关联与还原，零磁盘缓存（Win 仅写注册表可逆备份，macOS 随包清除）。",
+            "• Win 10/11 提示：若开启受保护格式时系统弹出「默认应用」，点一次「设为默认值」即永久免选。",
+        ]
+    } else {
+        [
+            "• ON (Takeover): Registers selected categories (or all) with Jojiu Viewer and backs up original handlers.",
+            "• OFF (Restore): Cleanly removes Jojiu Viewer registration and restores your previous OS default apps.",
+            "• Portable Zero-Footprint: Works identically without creating disk cache files (reversible registry/bundle backup).",
+            "• Win 10/11 Tip: If OS Default Apps opens for protected formats, click 'Set default' once to skip prompts.",
+        ]
+    };
+    for (i, line) in tips.iter().enumerate() {
+        cmds.push(UiDrawCmd::Text {
+            rect: RectF::new(cx + 12.0, cy + 7.0 + i as f32 * 17.5, cw - 24.0, 17.0),
+            text: (*line).into(),
+            font_size: 10.6,
+            color: if i < 2 { pal.text_primary } else { pal.text_secondary },
+            bold: false,
+            align: TextAlign::Left,
+        });
+    }
+    cy += info_h + 12.0;
+
+    // 4 Category Cards dynamically built from `AssocCategory::exts()`
+    let hi_blue = if pal.bg_panel.r < 0.5 {
+        ColorF::from_u8(122, 190, 255, 255)
+    } else {
+        pal.accent
+    };
+    let cat_defs: [(&str, &str, AssocCategory, ColorF); 4] = [
+        (
+            if zh { "1. 常规图片" } else { "1. Standard Images" },
+            if zh { "日常位图、动图、HDR 高动态范围与专业设计图层" } else { "Bitmaps, animations, HDR & layered design formats" },
+            AssocCategory::Images,
+            hi_blue,
+        ),
+        (
+            if zh { "2. 相机 RAW" } else { "2. Camera RAW" },
+            if zh { "单反 / 微单 / 中画幅 12–16 bit 无损传感器原图" } else { "Lossless 12–16 bit DSLR / mirrorless / medium-format RAW" },
+            AssocCategory::Raw,
+            ColorF::from_u8(245, 166, 35, 255),
+        ),
+        (
+            if zh { "3. 视频媒体" } else { "3. Video Media" },
+            if zh { "硬件加速播放、帧同步直方图/波形图与伪色曝光监看" } else { "Hardware playback, live FPS scopes & False Color monitoring" },
+            AssocCategory::Video,
+            ColorF::from_u8(52, 199, 89, 255),
+        ),
+        (
+            if zh { "4. 文档 / 矢量 / 3D" } else { "4. Docs / Vector / 3D" },
+            if zh { "无损矢量图纸、CAD 工程图、漫画归档与 GPU 交互式 3D 模型" } else { "Lossless vectors, CAD drawings, comics & GPU 3D models" },
+            AssocCategory::Docs3d,
+            ColorF::from_u8(168, 118, 255, 255),
+        ),
+    ];
+
+    let avail_h = (my + mh - footer_h - 10.0 - cy).max(200.0);
+    let card_gap = 8.0;
+    let card_h = ((avail_h - card_gap * 3.0) / 4.0).clamp(64.0, 96.0);
+
+    for (title, desc, cat, badge_col) in cat_defs {
+        let exts = cat.exts();
+        let card = RectF::new(cx, cy, cw, card_h);
+        cmds.push(UiDrawCmd::FillRect { rect: card, color: pal.bg_card, radius: 7.0 });
+        cmds.push(UiDrawCmd::StrokeRect { rect: card, color: pal.border_subtle, radius: 7.0, stroke_width: 0.9 });
+
+        // Left accent bar
+        cmds.push(UiDrawCmd::FillRect {
+            rect: RectF::new(cx, cy + 6.0, 3.0, card_h - 12.0),
+            color: badge_col,
+            radius: 1.5,
+        });
+
+        // Header row: Category title + description + count badge
+        let cnt_txt = if zh { format!("{} 种格式", exts.len()) } else { format!("{} formats", exts.len()) };
+        let badge_w = 66.0;
+        cmds.push(UiDrawCmd::FillRect {
+            rect: RectF::new(cx + cw - badge_w - 10.0, cy + 7.0, badge_w, 18.0),
+            color: pal.bg_capsule,
+            radius: 9.0,
+        });
+        cmds.push(UiDrawCmd::Text {
+            rect: RectF::new(cx + cw - badge_w - 10.0, cy + 7.0, badge_w, 18.0),
+            text: cnt_txt,
+            font_size: 10.0,
+            color: badge_col,
+            bold: true,
+            align: TextAlign::Center,
+        });
+
+        cmds.push(UiDrawCmd::Text {
+            rect: RectF::new(cx + 12.0, cy + 6.0, 145.0, 20.0),
+            text: title.into(),
+            font_size: 11.8,
+            color: pal.text_primary,
+            bold: true,
+            align: TextAlign::Left,
+        });
+        cmds.push(UiDrawCmd::Text {
+            rect: RectF::new(cx + 158.0, cy + 6.5, (cw - 158.0 - badge_w - 20.0).max(120.0), 19.0),
+            text: desc.into(),
+            font_size: 10.4,
+            color: pal.text_muted,
+            bold: false,
+            align: TextAlign::Left,
+        });
+
+        // Split extensions cleanly across 2 balanced lines so zero extensions are ever truncated!
+        let mid = (exts.len() + 1) / 2;
+        let line1 = exts[..mid].join("  ");
+        let line2 = exts[mid..].join("  ");
+        cmds.push(UiDrawCmd::Text {
+            rect: RectF::new(cx + 12.0, cy + 29.0, cw - 24.0, 17.0),
+            text: line1,
+            font_size: 10.5,
+            color: pal.text_secondary,
+            bold: false,
+            align: TextAlign::Left,
+        });
+        if !line2.is_empty() {
+            cmds.push(UiDrawCmd::Text {
+                rect: RectF::new(cx + 12.0, cy + 47.0, cw - 24.0, 17.0),
+                text: line2,
+                font_size: 10.5,
+                color: pal.text_secondary,
+                bold: false,
+                align: TextAlign::Left,
+            });
+        }
+
+        cy += card_h + card_gap;
+    }
+
+    let footer_y = my + mh - footer_h;
+    cmds.push(UiDrawCmd::Line {
+        x0: mx + space::OUTER,
+        y0: footer_y,
+        x1: mx + mw - space::OUTER,
+        y1: footer_y,
+        color: pal.border_subtle,
+        stroke_width: 1.0,
+    });
+    let total_exts: usize = [
+        AssocCategory::Images,
+        AssocCategory::Raw,
+        AssocCategory::Video,
+        AssocCategory::Docs3d,
+    ]
+    .iter()
+    .map(|c| c.exts().len())
+    .sum();
+    cmds.push(UiDrawCmd::Text {
+        rect: RectF::new(mx + space::OUTER, footer_y + (footer_h - 22.0) * 0.5, cw - 110.0, 22.0),
+        text: if zh {
+            format!("总计支持 {total_exts} 种系统默认关联扩展名 · 随时可一键还原")
+        } else {
+            format!("Total {total_exts} supported OS extensions · Reversible anytime")
+        },
+        font_size: 10.8,
+        color: pal.text_muted,
+        bold: false,
+        align: TextAlign::Left,
+    });
+    let close_btn = RectF::new(mx + mw - space::OUTER - 86.0, footer_y + (footer_h - 28.0) * 0.5, 86.0, 28.0);
+    cmds.push(UiDrawCmd::FillRect { rect: close_btn, color: pal.accent, radius: 6.0 });
+    cmds.push(UiDrawCmd::Text {
+        rect: close_btn,
+        text: lang.t("btn_got_it").into(),
+        font_size: 12.0,
+        color: ColorF::rgba(1.0, 1.0, 1.0, 1.0),
+        bold: true,
+        align: TextAlign::Center,
+    });
+    hits.push((close_btn, DialogAction::Close));
+}
+
 // =========================================================================
 // Persistent User Preferences & Star Ratings (`%APPDATA%\JojiuViewer`)
 // Portable builds (Windows standalone `.exe` without `unins000.exe`, or macOS `.app`
@@ -1017,6 +1269,12 @@ pub struct ViewerPrefs {
     pub filmstrip_height: f32,
     pub dblclick_rel_zoom: f32,
     pub image_assoc_enabled: bool,
+    pub assoc_images: bool,
+    pub assoc_raw: bool,
+    pub assoc_video: bool,
+    pub assoc_docs_3d: bool,
+    pub show_top_ram: bool,
+    pub show_top_slideshow: bool,
     pub single_key_shortcuts: bool,
     pub dropped_only: bool,
     pub include_subfolders: bool,
@@ -1067,6 +1325,12 @@ impl Default for ViewerPrefs {
             filmstrip_height: 110.0,
             dblclick_rel_zoom: 2.0,
             image_assoc_enabled: false,
+            assoc_images: false,
+            assoc_raw: false,
+            assoc_video: false,
+            assoc_docs_3d: false,
+            show_top_ram: true,
+            show_top_slideshow: true,
             single_key_shortcuts: true,
             dropped_only: false,
             include_subfolders: false,
@@ -1140,7 +1404,20 @@ pub fn parse_prefs_text(text: &str) -> ViewerPrefs {
                     p.dblclick_rel_zoom = z.clamp(1.25, 100.0);
                 }
             }
-            "image_assoc_enabled" => p.image_assoc_enabled = v.trim() == "1",
+            "image_assoc_enabled" => {
+                let on = v.trim() == "1";
+                p.image_assoc_enabled = on;
+                if on && !p.assoc_images && !p.assoc_raw {
+                    p.assoc_images = true;
+                    p.assoc_raw = true;
+                }
+            }
+            "assoc_images" => p.assoc_images = v.trim() == "1",
+            "assoc_raw" => p.assoc_raw = v.trim() == "1",
+            "assoc_video" => p.assoc_video = v.trim() == "1",
+            "assoc_docs_3d" => p.assoc_docs_3d = v.trim() == "1",
+            "show_top_ram" => p.show_top_ram = v.trim() != "0",
+            "show_top_slideshow" => p.show_top_slideshow = v.trim() != "0",
             "single_key_shortcuts" => p.single_key_shortcuts = v.trim() != "0",
             "dropped_only" => p.dropped_only = v.trim() == "1",
             "include_subfolders" => p.include_subfolders = v.trim() == "1",
@@ -1206,7 +1483,7 @@ pub fn serialize_prefs_text(p: &ViewerPrefs) -> String {
     let wx = p.win_x.map(|v| format!("win_x={v}\n")).unwrap_or_default();
     let wy = p.win_y.map(|v| format!("win_y={v}\n")).unwrap_or_default();
     format!(
-        "lang={}\nappearance={}\ncanvas_bg={}\nhigh_contrast={}\nui_scale={:.2}\nshow_inspector={}\ninspector_width={:.1}\ncolor_mgmt_collapsed={}\ninsp_show_scope={}\ninsp_show_fc={}\ninsp_show_cm={}\ninsp_show_params={}\ninsp_show_footer={}\nshow_filmstrip={}\nshow_status_bar={}\ntoolbar_collapsed={}\nnav_collapsed={}\nfilmstrip_height={:.1}\ndblclick_rel_zoom={:.2}\nimage_assoc_enabled={}\nsingle_key_shortcuts={}\ndropped_only={}\ninclude_subfolders={}\nraw_sensor_mode={}\nscope_channel={}\nscope_waveform={}\nclip_shadow={}\nclip_highlight={}\nfalse_color={}\ndoc_view_mode={}\npano_coverage={}\nvideo_volume={:.2}\nvideo_muted={}\nmodel3d_show_heatbed={}\nmodel3d_wireframe={}\nthumb_3d_auto_rotate={}\nglobal_fade_enabled={}\nslideshow_interval_sec={:.2}\n{}{}win_w={}\nwin_h={}\nwin_maximized={}\n",
+        "lang={}\nappearance={}\ncanvas_bg={}\nhigh_contrast={}\nui_scale={:.2}\nshow_inspector={}\ninspector_width={:.1}\ncolor_mgmt_collapsed={}\ninsp_show_scope={}\ninsp_show_fc={}\ninsp_show_cm={}\ninsp_show_params={}\ninsp_show_footer={}\nshow_filmstrip={}\nshow_status_bar={}\ntoolbar_collapsed={}\nnav_collapsed={}\nfilmstrip_height={:.1}\ndblclick_rel_zoom={:.2}\nimage_assoc_enabled={}\nassoc_images={}\nassoc_raw={}\nassoc_video={}\nassoc_docs_3d={}\nshow_top_ram={}\nshow_top_slideshow={}\nsingle_key_shortcuts={}\ndropped_only={}\ninclude_subfolders={}\nraw_sensor_mode={}\nscope_channel={}\nscope_waveform={}\nclip_shadow={}\nclip_highlight={}\nfalse_color={}\ndoc_view_mode={}\npano_coverage={}\nvideo_volume={:.2}\nvideo_muted={}\nmodel3d_show_heatbed={}\nmodel3d_wireframe={}\nthumb_3d_auto_rotate={}\nglobal_fade_enabled={}\nslideshow_interval_sec={:.2}\n{}{}win_w={}\nwin_h={}\nwin_maximized={}\n",
         p.lang.code_badge(),
         p.appearance.as_str(),
         p.canvas_bg.as_str(),
@@ -1227,6 +1504,12 @@ pub fn serialize_prefs_text(p: &ViewerPrefs) -> String {
         p.filmstrip_height.clamp(58.0, 260.0),
         p.dblclick_rel_zoom.clamp(1.25, 100.0),
         if p.image_assoc_enabled { 1 } else { 0 },
+        if p.assoc_images { 1 } else { 0 },
+        if p.assoc_raw { 1 } else { 0 },
+        if p.assoc_video { 1 } else { 0 },
+        if p.assoc_docs_3d { 1 } else { 0 },
+        if p.show_top_ram { 1 } else { 0 },
+        if p.show_top_slideshow { 1 } else { 0 },
         if p.single_key_shortcuts { 1 } else { 0 },
         if p.dropped_only { 1 } else { 0 },
         if p.include_subfolders { 1 } else { 0 },
@@ -1320,13 +1603,52 @@ pub fn save_prefs(p: &ViewerPrefs) {
 /// - OFF (`enable = false`): cleanly removes Jojiu Viewer's registration and restores every
 ///   extension back to the backed-up original default handler (or system fallback).
 /// Returns `Ok((associated_count, opened_os_settings))`.
+/// Independent OS default file association categories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssocCategory {
+    Images,
+    Raw,
+    Video,
+    Docs3d,
+}
+
+impl AssocCategory {
+    pub fn exts(self) -> &'static [&'static str] {
+        match self {
+            AssocCategory::Images => &[
+                ".jpg", ".jpeg", ".jfif", ".png", ".apng", ".webp", ".bmp", ".gif", ".tif", ".tiff",
+                ".ico", ".psd", ".psb", ".heic", ".heif", ".avif", ".jxl", ".exr", ".hdr",
+            ],
+            AssocCategory::Raw => &[
+                ".dng", ".arw", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".raf", ".orf", ".rw2",
+                ".iiq", ".pef", ".srw", ".3fr", ".fff", ".mrw", ".mos",
+            ],
+            AssocCategory::Video => &[
+                ".mp4", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".flv", ".ts", ".m2ts", ".m4v",
+                ".hevc",
+            ],
+            AssocCategory::Docs3d => &[
+                ".pdf", ".svg", ".svgz", ".ai", ".cdr", ".eps", ".dwg", ".dxf", ".3mf", ".stl",
+                ".obj", ".glb", ".fbx", ".ply", ".blend", ".cbz", ".cbr", ".pptx", ".md",
+            ],
+        }
+    }
+}
+
+pub fn set_category_file_associations(cat: AssocCategory, enable: bool) -> Result<(usize, bool), String> {
+    set_exts_file_associations(cat.exts(), enable)
+}
+
 pub fn set_image_file_associations(enable: bool) -> Result<(usize, bool), String> {
-    const EXTS: &[&str] = &[
-        ".jpg", ".jpeg", ".jfif", ".png", ".apng", ".webp", ".bmp", ".gif", ".tif", ".tiff",
-        ".ico", ".psd", ".psb", ".svg", ".svgz", ".heic", ".heif", ".avif", ".jxl", ".dng",
-        ".arw", ".cr2", ".cr3", ".nef", ".nrw", ".raf", ".orf", ".rw2", ".iiq", ".pef", ".srw",
-        ".3fr", ".fff", ".exr", ".hdr", ".cdr", ".eps", ".cbz", ".cbr",
-    ];
+    let mut all: Vec<&'static str> = Vec::new();
+    for cat in [AssocCategory::Images, AssocCategory::Raw, AssocCategory::Video, AssocCategory::Docs3d] {
+        all.extend_from_slice(cat.exts());
+    }
+    set_exts_file_associations(&all, enable)
+}
+
+#[allow(non_snake_case)]
+fn set_exts_file_associations(EXTS: &[&str], enable: bool) -> Result<(usize, bool), String> {
     let portable = is_portable_mode();
     let backup_path = if portable {
         #[cfg(target_os = "macos")]
@@ -1761,75 +2083,114 @@ pub fn set_image_file_associations(enable: bool) -> Result<(usize, bool), String
         }
         const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
         const K_LS_ROLES_VIEWER: u32 = 0x0000_0002;
-        const UTIS: &[&str] = &[
-            "public.jpeg",
-            "public.png",
-            "public.tiff",
-            "com.compuserve.gif",
-            "org.webmproject.webp",
-            "com.microsoft.bmp",
-            "public.heic",
-            "public.heif",
-            "public.avif",
-            "public.jpeg-xl",
-            "com.adobe.photoshop-image",
-            "public.svg-image",
-            "com.adobe.encapsulated-postscript",
-            "public.camera-raw-image",
-            "com.adobe.raw-image",
-            "com.nikon.raw-image",
-            "com.sony.raw-image",
-            "com.canon.cr2-raw-image",
-            "com.canon.cr3-raw-image",
-            "com.fuji.raw-image",
-            "com.olympus.raw-image",
-            "com.panasonic.raw-image",
-            "com.pentax.raw-image",
-            "com.samsung.raw-image",
-            "com.ilm.openexr-image",
-        ];
+        // Map requested extensions per category into their corresponding macOS UTIs so
+        // individual category switches (Images / RAW / Video / Docs3d) work accurately on macOS!
+        let mut utis: Vec<&'static str> = Vec::new();
+        let mut push_uti = |u: &'static str| {
+            if !utis.contains(&u) {
+                utis.push(u);
+            }
+        };
+        for ext in EXTS {
+            match *ext {
+                ".jpg" | ".jpeg" | ".jfif" => push_uti("public.jpeg"),
+                ".png" => push_uti("public.png"),
+                ".tif" | ".tiff" => push_uti("public.tiff"),
+                ".gif" => push_uti("com.compuserve.gif"),
+                ".webp" => push_uti("org.webmproject.webp"),
+                ".bmp" => push_uti("com.microsoft.bmp"),
+                ".heic" => push_uti("public.heic"),
+                ".heif" => push_uti("public.heif"),
+                ".avif" => push_uti("public.avif"),
+                ".jxl" => push_uti("public.jpeg-xl"),
+                ".psd" | ".psb" => push_uti("com.adobe.photoshop-image"),
+                ".exr" => push_uti("com.ilm.openexr-image"),
+                ".dng" => {
+                    push_uti("public.camera-raw-image");
+                    push_uti("com.adobe.raw-image");
+                }
+                ".nef" | ".nrw" => push_uti("com.nikon.raw-image"),
+                ".arw" => push_uti("com.sony.raw-image"),
+                ".cr2" => push_uti("com.canon.cr2-raw-image"),
+                ".cr3" => push_uti("com.canon.cr3-raw-image"),
+                ".raf" => push_uti("com.fuji.raw-image"),
+                ".orf" => push_uti("com.olympus.raw-image"),
+                ".rw2" => push_uti("com.panasonic.raw-image"),
+                ".pef" => push_uti("com.pentax.raw-image"),
+                ".srw" => push_uti("com.samsung.raw-image"),
+                ".mp4" | ".m4v" => push_uti("public.mpeg-4"),
+                ".mov" => push_uti("com.apple.quicktime-movie"),
+                ".mkv" => push_uti("org.matroska.mkv"),
+                ".webm" => push_uti("org.webmproject.webm"),
+                ".avi" => push_uti("public.avi"),
+                ".ts" | ".m2ts" => push_uti("public.mpeg-2-transport-stream"),
+                ".pdf" | ".ai" => push_uti("com.adobe.pdf"),
+                ".svg" | ".svgz" => push_uti("public.svg-image"),
+                ".eps" => push_uti("com.adobe.encapsulated-postscript"),
+                ".pptx" => push_uti("org.openxmlformats.presentationml.presentation"),
+                ".md" => push_uti("net.daringfireball.markdown"),
+                _ => {}
+            }
+        }
+        if utis.is_empty() {
+            return Ok((0, false));
+        }
 
         let mut count = 0usize;
         unsafe {
-            if enable {
-                // Save original macOS default handlers per UTI before switching to Jojiu Viewer
-                if !backup_path.exists() {
-                    let mut bak = String::new();
-                    for uti in UTIS {
-                        let cf_uti = CFStringCreateWithBytes(
-                            std::ptr::null(),
-                            uti.as_ptr(),
-                            uti.len() as isize,
-                            K_CF_STRING_ENCODING_UTF8,
-                            0,
-                        );
-                        if !cf_uti.is_null() {
-                            let cur = LSCopyDefaultRoleHandlerForContentType(cf_uti, K_LS_ROLES_VIEWER);
-                            if !cur.is_null() {
-                                let mut cbuf = [0 as c_char; 256];
-                                if CFStringGetCString(
-                                    cur,
-                                    cbuf.as_mut_ptr(),
-                                    cbuf.len() as isize,
-                                    K_CF_STRING_ENCODING_UTF8,
-                                ) != 0
-                                {
-                                    if let Ok(orig) = CStr::from_ptr(cbuf.as_ptr()).to_str() {
-                                        if !orig.is_empty() && orig != "com.jojiu.viewer" {
-                                            bak.push_str(uti);
-                                            bak.push('\t');
-                                            bak.push_str(orig);
-                                            bak.push('\n');
-                                        }
-                                    }
-                                }
-                                CFRelease(cur);
-                            }
-                            CFRelease(cf_uti);
+            // Load existing per-UTI backup map so toggling individual categories preserves other categories' backups
+            let mut backup_map: HashMap<String, String> = HashMap::new();
+            if let Ok(text) = std::fs::read_to_string(&backup_path) {
+                for line in text.lines() {
+                    if let Some((uti, orig)) = line.split_once('\t') {
+                        if !uti.is_empty() && !orig.is_empty() && orig != "com.jojiu.viewer" {
+                            backup_map.insert(uti.to_string(), orig.to_string());
                         }
                     }
-                    let _ = std::fs::write(&backup_path, bak);
                 }
+            }
+            if enable {
+                for uti in &utis {
+                    if backup_map.contains_key(*uti) {
+                        continue;
+                    }
+                    let cf_uti = CFStringCreateWithBytes(
+                        std::ptr::null(),
+                        uti.as_ptr(),
+                        uti.len() as isize,
+                        K_CF_STRING_ENCODING_UTF8,
+                        0,
+                    );
+                    if !cf_uti.is_null() {
+                        let cur = LSCopyDefaultRoleHandlerForContentType(cf_uti, K_LS_ROLES_VIEWER);
+                        if !cur.is_null() {
+                            let mut cbuf = [0 as c_char; 256];
+                            if CFStringGetCString(
+                                cur,
+                                cbuf.as_mut_ptr(),
+                                cbuf.len() as isize,
+                                K_CF_STRING_ENCODING_UTF8,
+                            ) != 0
+                            {
+                                if let Ok(orig) = CStr::from_ptr(cbuf.as_ptr()).to_str() {
+                                    if !orig.is_empty() && orig != "com.jojiu.viewer" {
+                                        backup_map.insert((*uti).to_string(), orig.to_string());
+                                    }
+                                }
+                            }
+                            CFRelease(cur);
+                        }
+                        CFRelease(cf_uti);
+                    }
+                }
+                let mut bak = String::new();
+                for (u, o) in &backup_map {
+                    bak.push_str(u);
+                    bak.push('\t');
+                    bak.push_str(o);
+                    bak.push('\n');
+                }
+                let _ = std::fs::write(&backup_path, bak);
 
                 let bundle_id = "com.jojiu.viewer";
                 let cf_bundle = CFStringCreateWithBytes(
@@ -1842,7 +2203,7 @@ pub fn set_image_file_associations(enable: bool) -> Result<(usize, bool), String
                 if cf_bundle.is_null() {
                     return Err("创建 macOS Bundle ID 失败".into());
                 }
-                for uti in UTIS {
+                for uti in &utis {
                     let cf_uti = CFStringCreateWithBytes(
                         std::ptr::null(),
                         uti.as_ptr(),
@@ -1859,22 +2220,23 @@ pub fn set_image_file_associations(enable: bool) -> Result<(usize, bool), String
                 }
                 CFRelease(cf_bundle);
             } else {
-                // Restore each UTI back to its backed-up original macOS handler (or Preview)
-                let mut backup_map: HashMap<String, String> = HashMap::new();
-                if let Ok(text) = std::fs::read_to_string(&backup_path) {
-                    for line in text.lines() {
-                        if let Some((uti, orig)) = line.split_once('\t') {
-                            if !uti.is_empty() && !orig.is_empty() && orig != "com.jojiu.viewer" {
-                                backup_map.insert(uti.to_string(), orig.to_string());
-                            }
-                        }
-                    }
-                }
-                for uti in UTIS {
+                for uti in &utis {
+                    let default_fb = if matches!(
+                        *uti,
+                        "public.mpeg-4"
+                            | "com.apple.quicktime-movie"
+                            | "org.matroska.mkv"
+                            | "org.webmproject.webm"
+                            | "public.avi"
+                            | "public.mpeg-2-transport-stream"
+                    ) {
+                        "com.apple.QuickTimePlayerX"
+                    } else {
+                        "com.apple.Preview"
+                    };
                     let target_bid = backup_map
-                        .get(*uti)
-                        .map(|s| s.as_str())
-                        .unwrap_or("com.apple.Preview");
+                        .remove(*uti)
+                        .unwrap_or_else(|| default_fb.to_string());
                     let cf_uti = CFStringCreateWithBytes(
                         std::ptr::null(),
                         uti.as_ptr(),
@@ -1897,7 +2259,18 @@ pub fn set_image_file_associations(enable: bool) -> Result<(usize, bool), String
                     if !cf_bid.is_null() { CFRelease(cf_bid); }
                     if !cf_uti.is_null() { CFRelease(cf_uti); }
                 }
-                let _ = std::fs::remove_file(&backup_path);
+                if backup_map.is_empty() {
+                    let _ = std::fs::remove_file(&backup_path);
+                } else {
+                    let mut bak = String::new();
+                    for (u, o) in &backup_map {
+                        bak.push_str(u);
+                        bak.push('\t');
+                        bak.push_str(o);
+                        bak.push('\n');
+                    }
+                    let _ = std::fs::write(&backup_path, bak);
+                }
             }
         }
         Ok((count, false))
